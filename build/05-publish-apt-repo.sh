@@ -3,18 +3,31 @@
 # Usage: bash 05-publish-apt-repo.sh DEBS_DIR REPO_CHECKOUT GNUPGHOME
 #   DEBS_DIR       dir with trilobite-*_all.deb (from 04-make-debs.sh)
 #   REPO_CHECKOUT  local checkout of the trilobite-apt repo (created if missing)
-#   GNUPGHOME      gpg home holding the archive signing key (secret key)
+#   GNUPGHOME      gpg home holding the archive signing key (secret key), or
+#                  --unsigned: the key is on another computer. Then dists/stable/Release has to be
+#                  signed there into InRelease and Release.gpg before the checkout is pushed:
+#                    gpg --digest-algo SHA512 --clearsign -o InRelease Release
+#                    gpg --digest-algo SHA512 -abs -o Release.gpg Release
 # This only writes files locally. Committing and pushing the checkout (GitHub
 # Pages then serves it at https://originlife.github.io/trilobite-apt/) is a
 # separate, deliberate step.
 set -euo pipefail
 DEBS="${1:?usage: 05-publish-apt-repo.sh DEBS_DIR REPO_CHECKOUT GNUPGHOME}"
 R="${2:?usage: 05-publish-apt-repo.sh DEBS_DIR REPO_CHECKOUT GNUPGHOME}"
-export GNUPGHOME="${3:?usage: 05-publish-apt-repo.sh DEBS_DIR REPO_CHECKOUT GNUPGHOME}"
+KEYHOME="${3:?usage: 05-publish-apt-repo.sh DEBS_DIR REPO_CHECKOUT GNUPGHOME}"
+PUB="$(cd "$(dirname "$0")" && pwd)/trilobite-archive-keyring.asc"
 command -v apt-ftparchive >/dev/null || { echo "needs apt-ftparchive (apt-utils)" >&2; exit 1; }
 
-FPR="$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')"
-[ -n "$FPR" ] || { echo "no secret key in $GNUPGHOME" >&2; exit 1; }
+SHIPPED="$(gpg --batch --show-keys --with-colons "$PUB" | awk -F: '/^fpr/{print $10; exit}')"
+FPR="$SHIPPED"
+if [ "$KEYHOME" != --unsigned ]; then
+  export GNUPGHOME="$KEYHOME"
+  FPR="$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')"
+  [ -n "$FPR" ] || { echo "no secret key in $GNUPGHOME" >&2; exit 1; }
+  # systems only trust the key that ships with them
+  [ "$FPR" = "$SHIPPED" ] ||
+    { echo "the key in $GNUPGHOME is not the one in $PUB" >&2; exit 1; }
+fi
 
 shopt -s nullglob
 debs=("$DEBS"/trilobite-*_all.deb)
@@ -45,10 +58,14 @@ apt-ftparchive \
   release dists/stable > "$REL"
 mv "$REL" dists/stable/Release
 chmod 644 dists/stable/Release
-gpg --batch --yes --digest-algo SHA512 --default-key "$FPR" --clearsign -o dists/stable/InRelease dists/stable/Release
-gpg --batch --yes --digest-algo SHA512 --default-key "$FPR" -abs -o dists/stable/Release.gpg dists/stable/Release
-gpg --batch --export "$FPR" > trilobite-archive-keyring.gpg
-gpg --batch --armor --export "$FPR" > trilobite-archive-keyring.asc
+if [ "$KEYHOME" = --unsigned ]; then
+  echo "not signed yet: sign dists/stable/Release with the archive key before pushing"
+else
+  gpg --batch --yes --digest-algo SHA512 --default-key "$FPR" --clearsign -o dists/stable/InRelease dists/stable/Release
+  gpg --batch --yes --digest-algo SHA512 --default-key "$FPR" -abs -o dists/stable/Release.gpg dists/stable/Release
+fi
+gpg --batch --yes --dearmor -o trilobite-archive-keyring.gpg "$PUB"
+cp "$PUB" trilobite-archive-keyring.asc
 touch .nojekyll
 
 # package table for the landing page
@@ -115,4 +132,4 @@ ${rows}
 </html>
 HTML
 
-echo "published $(find pool/main -name '*.deb' | wc -l) package file(s) in $R, signed by $FPR"
+echo "published $(find pool/main -name '*.deb' | wc -l) package file(s) in $R for key $FPR"
