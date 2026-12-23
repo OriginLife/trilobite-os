@@ -171,13 +171,19 @@ PKGS=(
     python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0
     # network
     network-manager network-manager-applet wpasupplicant wireless-regdb
-    # audio
-    pipewire-pulse wireplumber alsa-ucm-conf
+    # audio; the SOF firmware drives the sound chips in newer Intel and AMD laptops
+    pipewire-pulse wireplumber alsa-ucm-conf firmware-sof-signed
+    # Bluetooth, with sound over it
+    blueman bluez libspa-0.2-bluetooth
+    # screen lock
+    xfce4-screensaver
     # polkit + an auth agent (GTK, small; avoids apt picking a Qt/ukui one)
     polkitd pkexec lxpolkit
     # tools other workers need at runtime (installer / updater)
     yad whiptail libnotify-bin parted dosfstools e2fsprogs rsync efibootmgr
     grub-pc-bin grub-efi-amd64-bin grub2-common
+    # Secure Boot: Microsoft-signed shim and Debian-signed GRUB, for the ISO and for installed systems
+    shim-signed grub-efi-amd64-signed
     # misc
     # firmware: AMD + Intel graphics, and Wi-Fi out of the box
     # (Intel, Realtek, Atheros/Qualcomm, Broadcom, MediaTek/Ralink)
@@ -254,7 +260,7 @@ EOF
 # (or `apt install --reinstall linux-image-$(uname -r)`) brings the full module set back.
 # Kept on purpose: virtio*, e1000/e1000e/igb, r8169, ahci/ata_piix/libata, nvme, usb-storage/uas,
 # mmc, sr_mod/isofs/udf, squashfs/overlay/loop, vboxguest/vboxsf/vboxvideo/vmwgfx, bochs/cirrus/qxl,
-# virtio-gpu, i915, nouveau, radeon, gma500, simpledrm, HDA audio, USB audio, uvcvideo,
+# virtio-gpu, i915, nouveau, radeon, gma500, simpledrm, HDA audio, SOF audio, USB audio, uvcvideo,
 # ath9k/ath5k/ath10k, rtl818x/rtlwifi/rtw88, iwlwifi/iwlegacy, b43/brcm80211, mt76, rt2x00
 # (their firmware ships too, see PKGS).
 MODTRIM_TREES=(
@@ -298,8 +304,8 @@ MODTRIM_TREES=(
     drivers/media/usb/stk1160 drivers/media/usb/hackrf drivers/media/usb/msi2500 drivers/media/usb/airspy
     drivers/media/usb/siano drivers/media/usb/as102 drivers/media/usb/b2c2 drivers/media/usb/go7007
     drivers/media/usb/dvb-usb drivers/media/usb/cx231xx drivers/media/usb/zr364xx drivers/media/usb/tm6000
-    # sound: ASoC (phones/arm/new Intel SOF DSP laptops), firewire/pcmcia/isa cards
-    sound/soc sound/firewire sound/pcmcia sound/isa drivers/soundwire
+    # sound: firewire/pcmcia/isa cards. sound/soc and drivers/soundwire stay: newer laptops need them
+    sound/firewire sound/pcmcia sound/isa
     # filesystems / net protocols for clusters and servers
     fs/ocfs2 fs/gfs2 fs/dlm fs/ceph fs/orangefs fs/coda fs/afs fs/ubifs fs/jffs2 fs/nfsd fs/bcachefs
     fs/zonefs fs/omfs fs/qnx4 fs/qnx6 fs/efs fs/befs fs/bfs fs/sysv fs/freevxfs fs/adfs fs/affs fs/hpfs
@@ -354,7 +360,7 @@ trim_modules() {
     # sanity: modules a VM / old PC must still have
     for t in virtio_blk virtio_net virtio_scsi virtio_gpu e1000 e1000e r8169 ahci ata_piix sr_mod isofs \
              squashfs overlay loop vmwgfx vboxvideo vboxguest bochs qxl i915 nouveau radeon uas usb-storage \
-             nvme sdhci-pci snd-hda-intel snd-usb-audio uvcvideo ath9k iwlwifi amdgpu xe rtw89_8852be ath11k_pci rtw88_8822ce \
+             nvme sdhci-pci snd-hda-intel snd-usb-audio snd-sof-pci-intel-tgl snd-sof-amd-rembrandt snd-soc-sof-sdw btusb uvcvideo ath9k iwlwifi amdgpu xe rtw89_8852be ath11k_pci rtw88_8822ce \
              brcmfmac brcmsmac b43 mt7921e mt7925e mt76x2e mt76x0e mt7601u rt2800pci rt2800usb rtl8192ce rtl8xxxu; do
         if ! in_c modinfo -k "$(basename "$(ls -d "$C"/usr/lib/modules/* | tail -1)")" "$t" >/dev/null 2>&1; then
             echo "W: module $t missing after trim" >&2; missing=1

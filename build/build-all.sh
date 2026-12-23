@@ -4,12 +4,12 @@
 set -euo pipefail
 H="$(cd "$(dirname "$0")" && pwd)"; W="${1:?usage: build-all.sh WORK_DIR}"; mkdir -p "$W"; W="$(realpath "$W")"
 need=()
-for t in debootstrap mksquashfs grub-mkrescue xorriso mformat dpkg-deb; do command -v "$t" >/dev/null || need+=("$t"); done
-for f in /usr/lib/grub/i386-pc/moddep.lst /usr/lib/grub/x86_64-efi/moddep.lst /usr/share/keyrings/debian-archive-keyring.gpg; do
+for t in debootstrap mksquashfs grub-mkimage xorriso mformat mkfs.vfat dpkg-deb; do command -v "$t" >/dev/null || need+=("$t"); done
+for f in /usr/lib/grub/i386-pc/moddep.lst /usr/share/keyrings/debian-archive-keyring.gpg; do
   [ -e "$f" ] || need+=("$f")
 done
 [ ${#need[@]} -eq 0 ] || { echo "missing: ${need[*]}" >&2
-  echo "install: debootstrap debian-archive-keyring squashfs-tools xorriso mtools grub-common grub-pc-bin grub-efi-amd64-bin dpkg-dev" >&2; exit 1; }
+  echo "install: debootstrap debian-archive-keyring squashfs-tools xorriso mtools dosfstools grub-common grub-pc-bin dpkg-dev" >&2; exit 1; }
 [ ! -e "$W/chroot" ] || { echo "$W/chroot exists: remove it first (stage 2 can't re-run once our update source is in it)" >&2; exit 1; }
 rm -rf "$W/debs" "$W/stage"; mkdir -p "$W/out"
 bash "$H/01-base.sh" "$W/chroot"

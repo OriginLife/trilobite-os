@@ -1,5 +1,26 @@
 # Trilobite OS changes
 
+## 0.2
+
+Added
+- Secure Boot: the USB stick and installed copies start with it turned on, using Debian's signed boot files.
+- Screen lock (`xfce4-screensaver`): Super+L, or the lock button in the menu. The screen also goes blank after 10 quiet
+  minutes and locks a minute later, and locks when the computer sleeps. It never locks while running from the USB stick.
+- Bluetooth (`blueman`), including Bluetooth headphones.
+- Sound on newer Intel and AMD laptops (SOF firmware and drivers).
+- Fossil icons for Wi-Fi, volume, battery, Bluetooth and file types.
+- A battery icon in the panel on laptops. Before this, nothing showed the charge.
+
+Changed
+- Starting from the USB stick no longer rebuilds the library and hardware caches every time.
+
+Fixed
+- Cal's tour could start before the wallpaper was drawn and show a black background.
+
+Known gaps
+- Copies of 0.1.2 that update themselves get everything except Secure Boot, which needs a fresh install, and the newer
+  laptop sound drivers, which arrive with Debian's next kernel update.
+
 ## 0.1.2
 
 Added

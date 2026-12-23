@@ -178,8 +178,15 @@ class Shot:
         return self.data[s + x0 * self.n:s + (self.w if x1 is None else x1) * self.n]
 
     def flat(self):
-        """True while the desktop is still one plain color."""
-        return all(self.row(y) == self.row(0) for y in range(0, self.h // 2, 40))
+        """True while the desktop is still mostly one plain color. Icons and notifications can be up
+        before the wallpaper is."""
+        seen = {}
+        for y in range(8, self.h - 60, 24):
+            line = self.row(y)
+            for x in range(8, self.w, 24):
+                c = line[x * self.n:x * self.n + 3]
+                seen[c] = seen.get(c, 0) + 1
+        return max(seen.values()) > sum(seen.values()) * .6
 
     def changed(self, other, bottom):
         """Box around everything above `bottom` that differs from another picture, or None."""
