@@ -13,6 +13,14 @@ A small, fossil-themed Linux desktop built on Debian 13 and Xfce. It runs from a
 
 It has been tested in an emulator only so far. Try it in a virtual machine first. Installing erases the disk you pick.
 
+## Download
+
+The ISO is on the [Releases page](https://github.com/OriginLife/trilobite-os/releases). Check it before you use it:
+
+| Version | SHA-256 of the ISO |
+|---|---|
+| 0.1.2 | `5bf3f4537a66c25f9a86cba301e5322501827547272cfcaf5a605d7b871c6a10` |
+
 ## Build it
 
 On Ubuntu 24.04 or Debian, as root:
