@@ -79,9 +79,76 @@ const DRAW={
    fs(c,svg('M-20 -20Q0 -26 20 -20V12C20 28 8 42 0 50C-8 42 -20 28 -20 12Z'),C,w*1.2);fs(c,svg('M4 -22Q13 -22.500 18.500 -20V12C18.500 26 8 40 1 47C8 34 10 10 4 -22Z'),A);if(f)fs(c,svg('M-20 -8Q0 -14 20 -8M-13 2V16M-8 4V26'),0,w*.8,R);else fs(c,svg('M-20 -7Q0 -13 20 -7'),0,w*.8,R);fs(c,svg('M-20 -20Q0 -26 20 -20V12C20 28 8 42 0 50C-8 42 -20 28 -20 12Z'),0,w*1.2)},
 };
 for(const g of Object.keys(GLY))DRAW['folder-'+g]=folder(g);
+
+// ---- Panel icons: no stone behind them, a dark line around pale shapes, so they read on light and dark panels ----
+const OFF='#A98B62',RED='#C4512D',GOLD='#E7B96F';
+const cross=(c,x,y,q,w)=>{const p=svg(`M${x-q} ${y-q}L${x+q} ${y+q}M${x+q} ${y-q}L${x-q} ${y+q}`);fs(c,p,0,w*3.6,D);fs(c,p,0,w*1.8,CREAM)};
+// Wi-Fi: a scallop, whose growth bands fill up with the signal (0 to 4). lit picks single bands, for the connecting animation.
+const wifi=(n,x,lit)=>(c,w)=>{c.save();c.translate(0,42);
+  const ang=[-52,52].map(v=>v*Math.PI/180),wedge=(r0,r1)=>{const q=new Path2D(),N=20,P=(r,t)=>{const a=ang[0]+(ang[1]-ang[0])*t,k=1+.035*Math.cos(t*TAU*5+Math.PI);return[Math.sin(a)*r*k,-Math.cos(a)*r*k]};
+    for(let i=0;i<=N;i++)i?q.lineTo(...P(r1,i/N)):q.moveTo(...P(r1,0));if(r0)for(let i=N;i>=0;i--)q.lineTo(...P(r0,i/N));else q.lineTo(0,0);q.closePath();return q};
+  const R4=[[0,26],[26,48],[48,70],[70,92]];
+  fs(c,wedge(0,92),0,w*3);R4.forEach(([a,b],i)=>fs(c,wedge(a,b),(lit?lit.includes(i):i<n)?[CREAM,PALE,E,GOLD][i]:R,w*1.1));
+  fs(c,svg('M-15 -3L-11 8H11L15 -3Z'),C,w*1.2);c.restore();if(x)cross(c,27,24,15,w)};
+// Sound: a horn-shaped shell with waves coming out of it
+const horn=n=>(c,w)=>{const o=svg('M-52 6C-50 -6 -34 -10 -22 -13C-10 -17 -2 -28 6 -42C14 -30 16 -14 16 2C16 18 14 34 6 46C-2 32 -10 22 -22 18C-34 16 -50 16 -52 6Z');
+  fs(c,o,0,w*3);fs(c,o,PALE,w*1.3);c.save();c.clip(o);fs(c,svg('M-60 -20H-40V30H-60ZM-31 -30H-20V30H-31ZM-9 -40H2V50H-9Z'),C);c.restore();fs(c,o,0,w*1.3);
+  const m=new Path2D();m.ellipse(6,2,7,37);fs(c,m,B,w);
+  const W=[svg('M26 -12Q33 2 26 16'),svg('M38 -24Q50 2 38 28'),svg('M50 -36Q66 2 50 40')];
+  if(n<0){cross(c,38,2,12,w);return}for(let i=0;i<3;i++)if(i<n){fs(c,W[i],0,w*4,D);fs(c,W[i],0,w*2,CREAM)}};
+// Battery: a straight nautiloid. Each chamber is a fifth of the charge.
+const cell=(n,chg,miss)=>(c,w)=>{c.save();c.scale(.92,.92);const o=svg('M-50 -25Q-56 0 -50 25H30Q38 25 44 10H52V-10H44Q38 -25 30 -25Z');
+  fs(c,o,0,w*3);fs(c,o,R,w);c.save();c.clip(o);const X=[-60,-34,-16,2,20,60],col=n<=1?RED:n===2?GOLD:CREAM;
+  for(let i=0;i<5;i++)if(i<n)fs(c,svg(`M${X[i]} -40Q${X[i]-6} 0 ${X[i]} 40H${X[i+1]}Q${X[i+1]-6} 0 ${X[i+1]} -40Z`),i%2&&n>2?E:col);
+  for(let i=1;i<5;i++)fs(c,svg(`M${X[i]} -40Q${X[i]-6} 0 ${X[i]} 40`),0,w*.9);c.restore();fs(c,o,0,w*1.3);
+  if(chg){const b=svg('M4 -46L-24 6H-5L-12 46L22 -10H2Z');fs(c,b,0,w*3);fs(c,b,'#F0A83C',w*.8)}if(miss)cross(c,-6,0,14,w);c.restore()};
+// Bluetooth: its rune, made of two bones, on a dark pebble
+const rune=(on,x)=>(c,w)=>{const o=sm([0,-52,24,-44,34,-20,35,12,26,42,0,53,-26,42,-35,12,-34,-20,-24,-44],1);fs(c,o,0,w*2.4);fs(c,o,on?B:OFF,w);
+  fs(c,svg('M-17 -17L17 17L0 34V-34L17 -17L-17 17'),0,w*(on===2?2.6:2),on===2?GOLD:on?CREAM:PALE);if(x)cross(c,24,28,13,w)};
+// A network cable is a sea lily stem with a plug
+const cable=x=>(c,w)=>{for(const p of['M-30 -44H30V-4H-30Z','M-12 -4H12V14H-12Z','M-17 14H17V28H-17Z','M-12 28H12V40H-12Z','M-17 40H17V52H-17Z'])fs(c,svg(p),0,w*3);
+  fs(c,svg('M-12 -4H12V14H-12ZM-12 28H12V40H-12Z'),C,w);fs(c,svg('M-17 14H17V28H-17ZM-17 40H17V52H-17Z'),E,w);fs(c,svg('M-30 -44H30V-4H-30Z'),CREAM,w*1.2);fs(c,svg('M-15 -44V-26M0 -44V-26M15 -44V-26'),0,w*1.6);if(x)cross(c,26,26,14,w)};
+const PANEL={};
+for(let i=0;i<5;i++)PANEL['wifi-'+i]=wifi(i);
+PANEL['wifi-off']=wifi(0,true);
+[[0],[0,1],[0,1,2],[0,1,2,3],[1,2,3],[2,3],[3]].forEach((l,i)=>PANEL['wifi-busy-'+(i+1)]=wifi(0,false,l));
+PANEL['cable']=cable();PANEL['cable-off']=cable(true);
+['muted','low','medium','high'].forEach((n,i)=>PANEL['sound-'+n]=horn(i||-1));
+for(let i=0;i<6;i++){PANEL['battery-'+i]=cell(i);PANEL['battery-'+i+'-charging']=cell(i,true)}
+PANEL['battery-missing']=cell(0,false,true);
+PANEL['bluetooth']=rune(1);PANEL['bluetooth-active']=rune(2);PANEL['bluetooth-off']=rune(0,true);
+PANEL['plug']=(c,w)=>{const o=svg('M-26 -10H26V8C26 24 14 32 0 32C-14 32 -26 24 -26 8Z');for(const p of[svg('M-13 -40V-10M13 -40V-10'),svg('M0 32V52')]){fs(c,p,0,w*4.4);fs(c,p,0,w*2,PALE)}fs(c,o,0,w*3);fs(c,o,CREAM,w*1.2);fs(c,svg('M4 -4L-8 13H2L-3 26L12 7H2Z'),'#F0A83C',w*.7)};
+function panelIcon(name){const c=new Ctx();c.translate(64,64);c.scale(1.12,1.12);PANEL[name](c,5);return c.svg()}
+
+// ---- File types: a pale slab with a folded corner and one fossil or mark pressed into it ----
+const slab=(c,w,col='#F3E8CF')=>{fs(c,svg('M-41 -58H17L41 -34V58H-41Z'),col,w*1.3);fs(c,svg('M17 -58V-34H41Z'),C,w*1.1)};
+const lines=(c,w,ys,x0=-27,x1=27)=>fs(c,svg(ys.map(([y,k=1])=>`M${x0} ${y}H${x0+(x1-x0)*k}`).join('')),0,w*1.5,B);
+const press=(name,s,x=0,y=8)=>(c,w,f)=>{slab(c,w);at(c,x,y,s,0,()=>DRAW[name](c,w/s*.85,f))};
+const TYPES={
+ 'file-text':(c,w)=>{slab(c,w);lines(c,w,[[-24,.62],[-6],[12],[30],[46,.6]])},
+ 'file-generic':press('menu',.52,0,10),
+ 'file-image':(c,w,f)=>{slab(c,w);const p=new Path2D();p.roundRect(-30,-24,60,62,3);fs(c,p,'#D2B583',w);fossil(c,'archaeopteryx',0,7,54,50,w*.8,f)},
+ 'file-audio':press('music',.6),
+ 'file-video':press('video',.64),
+ 'file-package':press('archive',.66,0,8),
+ 'file-web':press('browser',.6),
+ 'file-script':(c,w)=>{slab(c,w,'#E8D5B2');fs(c,svg('M-26 -16L-8 2L-26 20M2 24H26'),0,w*2.2,D)},
+ 'file-program':press('settings',.6),
+ 'file-font':(c,w)=>{slab(c,w);fs(c,svg('M-24 38L0 -24L24 38M-15 18H15'),0,w*2.4,D);fs(c,svg('M-32 38H-16M16 38H32'),0,w*1.8,D)},
+ 'file-document':(c,w,f)=>{slab(c,w);fs(c,svg('M-41 -58H-29V58H-41Z'),B,w);lines(c,w,[[-22,.5],[-4],[14],[32],[48,.6]],-17,29)},
+ 'file-sheet':(c,w)=>{slab(c,w);fs(c,svg('M-28 -20H28V-4H-28Z'),C);fs(c,svg('M-28 -20H28V44H-28ZM-28 -4H28M-28 12H28M-28 28H28M-9 -20V44M9 -20V44'),0,w*.9)},
+ 'file-slides':(c,w)=>{slab(c,w);fs(c,svg('M-29 -20H29V22H-29Z'),E,w);fs(c,svg('M-18 12V2H-10V12ZM-4 12V-8H4V12ZM10 12V-14H18V12Z'),B,w*.6);fs(c,svg('M0 22V34M-14 46L0 34L14 46'),0,w*1.3)},
+ 'file-drawing':(c,w)=>{slab(c,w);const e=new Path2D();e.ellipse(-8,-2,17,17);fs(c,e,E,w);fs(c,svg('M8 0L30 40H-14Z'),C,w)},
+ 'file-pdf':(c,w,f)=>{slab(c,w);fs(c,svg('M-41 24H41V58H-41Z'),RED,w);fs(c,svg('M-26 51V32H-19A6 6 0 0 1 -19 44H-26M-5 32V51H0C12 51 12 32 0 32ZM17 51V32H28M17 41H26'),0,w*1.05,CREAM);at(c,0,-10,.4,0,()=>DRAW.menu(c,w/.4*.8,false))},
+ 'file-key':(c,w)=>{slab(c,w);lines(c,w,[[-24,.6],[-8]]);fs(c,svg('M-8 28L-14 52L0 44L14 52L8 28Z'),B,w);dot(c,0,20,17,D);dot(c,0,20,12,GOLD)},
+};
+function typeIcon(name,fine){const c=new Ctx();c.translate(64,64);TYPES[name](c,fine?2.6:4.8,fine);return c.svg()}
+
 function hollow(c,fine,seed){const L=fine?[['#8C6440',61],['#C8A877',58.5],['#DABF92',52.5],['#EFE2C6',46.5]]:[['#7A5735',62],['#DABF92',56.5],['#F3E8CF',52]];
  L.forEach(([col,R0],i)=>{const p=[];for(let k=0;k<16;k++){const a=k/16*TAU,j=1+.012*Math.sin(a*2+seed)+.01*Math.sin(a*3+seed*2+i*.4),X=Math.cos(a),Y=Math.sin(a),e=.82;p.push(Math.sign(X)*Math.abs(X)**e*R0*j,Math.sign(Y)*Math.abs(Y)**e*R0*j)}fs(c,sm(p,1),col)})}
 const LIGHT={menu:2.9,browser:3.2,settings:4,finder:2.6,monitor:4.2,help:3,lock:4.4,calculator:2.2,images:2.8,files:3.8};
 function icon(name,fine){const c=new Ctx();c.translate(64,64);hollow(c,fine,[...name].reduce((a,x)=>a+x.charCodeAt(0),0)%7);const s=fine?.93:1.0;c.scale(s,s);DRAW[name](c,fine?2.5:(LIGHT[name]??4.6),fine);return c.svg()}
-module.exports={icon,names:Object.keys(DRAW)};
-if(require.main===module){fsn.mkdirSync('svg/L',{recursive:true});fsn.mkdirSync('svg/S',{recursive:true});for(const n of module.exports.names){fsn.writeFileSync(`svg/L/${n}.svg`,icon(n,true));fsn.writeFileSync(`svg/S/${n}.svg`,icon(n,false))}console.log(module.exports.names.length,module.exports.names.join(' '))}
+module.exports={icon,panelIcon,typeIcon,names:Object.keys(DRAW),panel:Object.keys(PANEL),types:Object.keys(TYPES)};
+if(require.main===module){fsn.mkdirSync('svg/L',{recursive:true});fsn.mkdirSync('svg/S',{recursive:true});const M=module.exports,put=(n,big,small)=>{fsn.writeFileSync(`svg/L/${n}.svg`,big);fsn.writeFileSync(`svg/S/${n}.svg`,small)};
+ for(const n of M.names)put(n,icon(n,true),icon(n,false));for(const n of M.panel)put(n,panelIcon(n),panelIcon(n));for(const n of M.types)put(n,typeIcon(n,true),typeIcon(n,false));
+ console.log(M.names.length,M.panel.length,M.types.length)}

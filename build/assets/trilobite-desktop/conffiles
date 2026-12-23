@@ -1,6 +1,7 @@
 /etc/lightdm/lightdm-gtk-greeter.conf.d/50-trilobite.conf
 /etc/lightdm/lightdm.conf.d/50-trilobite.conf
 /etc/xdg/autostart/trilobite-polkit-agent.desktop
+/etc/xdg/autostart/trilobite-session-setup.desktop
 /etc/xdg/autostart/trilobite-wallpaper.desktop
 /etc/xdg/fastfetch/config.jsonc
 /etc/xdg/fastfetch/trilobite-logo.txt
@@ -10,5 +11,6 @@
 /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
 /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-notifyd.xml
 /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
+/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-screensaver.xml
 /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-terminal.xml
 /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml

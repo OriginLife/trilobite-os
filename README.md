@@ -7,7 +7,8 @@ A small, fossil-themed Linux desktop built on Debian 13 and Xfce. It runs from a
 - Cal the trilobite shows new users around at the first login. The tour can be skipped.
 - Dig Site installs a hand-picked list of 40 Debian apps with a click.
 - One-click updates, trash, USB drives, clock sync and Wi-Fi firmware for Intel, Realtek, Atheros, Broadcom and MediaTek.
-- Works on BIOS and UEFI computers, 64-bit Intel or AMD.
+- Screen lock, Bluetooth, and a battery icon on laptops.
+- Works on BIOS and UEFI computers, 64-bit Intel or AMD. Secure Boot can stay on.
 
 ![Dig Site](docs/dig-site.png)
 
@@ -19,6 +20,7 @@ The ISO is on the [Releases page](https://github.com/OriginLife/trilobite-os/rel
 
 | Version | SHA-256 of the ISO |
 |---|---|
+| 0.2 | `93388fa68fc2c647a947781ab99653df251a3955b86eaa7964856974dcfcef08` |
 | 0.1.2 | `5bf3f4537a66c25f9a86cba301e5322501827547272cfcaf5a605d7b871c6a10` |
 
 ## Build it
@@ -27,7 +29,7 @@ On Ubuntu 24.04 or Debian, as root:
 
 ```bash
 apt-get install debootstrap debian-archive-keyring squashfs-tools xorriso mtools \
-  grub-common grub-pc-bin grub-efi-amd64-bin dpkg-dev
+  dosfstools grub-common grub-pc-bin dpkg-dev
 bash build/build-all.sh WORK_DIR
 ```
 

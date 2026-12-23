@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Trilobite session setup
+Comment=Settings that depend on this computer: battery icon, screen lock
+Exec=sh /usr/lib/trilobite/session-setup
+OnlyShowIn=XFCE;
+NoDisplay=true
+Terminal=false
+X-XFCE-Autostart-Override=true

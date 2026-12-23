@@ -4,12 +4,13 @@
 QEMU keeps running between calls, so every command below is one short invocation.
 State (sockets, disk, snapshot, screenshots) lives in $TRILO_VM, default /tmp/trilobite-vm.
 
-  boot [--iso F] [--fresh] [--uefi] [--menu] [--mem MB]
+  boot [--iso F] [--fresh] [--uefi | --secure-boot] [--usb] [--menu] [--mem MB]
                           start the VM and wait for the desktop; later boots of the same ISO
                           resume a snapshot in seconds (--fresh forces a cold boot)
+                          --usb: as a USB stick instead of a DVD
                           --menu: return at once, so you can work the GRUB menu yourself
   wait-desktop [SECS]     block until the desktop is drawn
-  boot-disk [--uefi]      start the VM from its hard disk (after an install), no ISO
+  boot-disk [--uefi | --secure-boot]   start the VM from its hard disk (after an install), no ISO
   sh [-t SECS] CMD        run CMD as root in the guest; prints output, exits with its status
   user CMD                same, as the desktop user inside the X session (DISPLAY, D-Bus set)
   push FILE...            copy host files to /tmp/ in the guest
@@ -28,6 +29,8 @@ import argparse, base64, hashlib, json, os, re, shlex, shutil, socket, subproces
 VM = os.environ.get("TRILO_VM", "/tmp/trilobite-vm")
 P = lambda n: os.path.join(VM, n)
 GUEST_USER = "user"
+# Secure Boot firmware with Microsoft's keys, like a Windows PC
+OVMF_SB = "/usr/share/OVMF/OVMF_CODE_4M.ms.fd", "/usr/share/OVMF/OVMF_VARS_4M.ms.fd"
 OVMF_CODE, OVMF_VARS = "/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"
 
 
@@ -294,7 +297,7 @@ def qemu(args, uefi, iso=None, loadvm=False):
         if os.path.exists(P(n)):
             os.unlink(P(n))
     c = ["qemu-system-x86_64", "-name", "trilobite", "-m", str(args.mem), "-smp", "4", "-daemonize", "-pidfile", P("pid"),
-         "-machine", "q35,accel=" + ("kvm" if kvm else "tcg"), "-cpu", "host" if kvm else "max",
+         "-machine", "q35,accel=" + ("kvm" if kvm else "tcg") + (",smm=on" if args.secure_boot else ""), "-cpu", "host" if kvm else "max",
          "-display", "none", "-vga", "std", "-device", "qemu-xhci", "-device", "usb-tablet",
          "-audiodev", "none,id=a", "-device", "intel-hda", "-device", "hda-duplex,audiodev=a",
          "-nic", "user,model=virtio-net-pci",
@@ -302,9 +305,13 @@ def qemu(args, uefi, iso=None, loadvm=False):
          "-serial", f"file:{P('serial.log')}", "-serial", f"unix:{P('shell')},server=on,wait=off",
          "-drive", f"file={P('disk.qcow2')},if=virtio,format=qcow2,cache=unsafe"] + smbios_args()
     if uefi:
-        c += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={OVMF_CODE}",
+        c += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={OVMF_SB[0] if args.secure_boot else OVMF_CODE}",
               "-drive", f"if=pflash,unit=1,format=qcow2,file={P('vars.qcow2')}"]
-    if iso:
+    if args.secure_boot:
+        c += ["-global", "driver=cfi.pflash01,property=secure,value=on"]
+    if iso and args.usb:
+        c += ["-drive", f"if=none,id=stick,format=raw,readonly=on,file={iso}", "-device", "usb-storage,drive=stick,bootindex=0"]
+    elif iso:
         c += ["-cdrom", iso, "-boot", "d"]
     if loadvm:
         c += ["-loadvm", "desktop"]
@@ -340,10 +347,10 @@ def wait_desktop(limit):
     die(f"no finished desktop after {limit}s, see {shot(QMP(), P('shots/boot.png'))}")
 
 
-def fresh_disk(uefi):
+def fresh_disk(uefi, secure=False):
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", P("disk.qcow2"), "12G"], check=True)
     if uefi:
-        subprocess.run(["qemu-img", "convert", "-O", "qcow2", OVMF_VARS, P("vars.qcow2")], check=True)
+        subprocess.run(["qemu-img", "convert", "-O", "qcow2", OVMF_SB[1] if secure else OVMF_VARS, P("vars.qcow2")], check=True)
 
 
 def cmd_boot(a):
@@ -354,7 +361,7 @@ def cmd_boot(a):
     iso = os.path.realpath(a.iso)
     os.makedirs(P("shots"), exist_ok=True)
     st = os.stat(iso)
-    key = json.dumps([iso, st.st_size, st.st_mtime_ns, a.uefi, a.mem])
+    key = json.dumps([iso, st.st_size, st.st_mtime_ns, a.uefi, a.secure_boot, a.usb, a.mem])
     snap = P("snapshot.json")
     if not a.fresh and not a.menu and os.path.exists(snap) and open(snap).read() == key:
         qemu(a, a.uefi, iso, loadvm=True)
@@ -363,7 +370,7 @@ def cmd_boot(a):
         return
     if os.path.exists(snap):
         os.unlink(snap)
-    fresh_disk(a.uefi)
+    fresh_disk(a.uefi, a.secure_boot)
     qemu(a, a.uefi, iso)
     if a.menu:
         print("started; the GRUB menu shows for 10 s. Use ss and key, then wait-desktop")
@@ -403,10 +410,12 @@ def main():
     for n in ("boot", "boot-disk"):
         p = sp.add_parser(n)
         p.add_argument("--uefi", action="store_true")
+        p.add_argument("--secure-boot", action="store_true")
         p.add_argument("--mem", type=int, default=3072)
         if n == "boot":
             p.add_argument("--iso", default=os.environ.get("TRILO_ISO"))
             p.add_argument("--fresh", action="store_true")
+            p.add_argument("--usb", action="store_true")
             p.add_argument("--menu", action="store_true")
             p.add_argument("--limit", type=int, default=560)
     p = sp.add_parser("wait-desktop"); p.add_argument("limit", type=int, nargs="?", default=560)
@@ -427,6 +436,8 @@ def main():
     for n in ("windows", "status", "quit"):
         sp.add_parser(n)
     a = ap.parse_args()
+    if getattr(a, "secure_boot", False):
+        a.uefi = True
 
     if a.c == "boot": cmd_boot(a)
     elif a.c == "boot-disk": cmd_boot_disk(a)

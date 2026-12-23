@@ -2,7 +2,7 @@ import os,shutil,subprocess,glob
 T='Trilobite';ROOT='out/'+T
 shutil.rmtree('out',ignore_errors=True)
 A={
-'menu':('apps','start-here distributor-logo xfce4-whiskermenu org.xfce.panel.whiskermenu org.xfce.panel.applicationsmenu xfce4-panel-menu org.xfce.about computer gnome-dev-computer'),
+'menu':('apps','start-here distributor-logo xfce4-whiskermenu org.xfce.panel.whiskermenu org.xfce.panel.applicationsmenu xfce4-panel-menu org.xfce.about computer gnome-dev-computer avatar-default'),
 'browser':('apps','web-browser internet-web-browser org.xfce.webbrowser xfce4-web-browser firefox firefox-esr chromium falkon org.kde.falkon applications-internet'),
 'files':('apps','system-file-manager file-manager org.xfce.thunar org.xfce.filemanager thunar Thunar'),
 'terminal':('apps','utilities-terminal terminal org.xfce.terminal org.xfce.terminalemulator xfce4-terminal applications-development'),
@@ -40,6 +40,53 @@ A={
 'drive':('devices','drive-harddisk drive-harddisk-system gnome-dev-harddisk applications-system'),
 'usb':('devices','drive-removable-media drive-removable-media-usb media-removable drive-harddisk-usb'),
 }
+# Panel icons. The panel asks for some of these by their "-symbolic" names, which GTK would paint one flat colour
+# if they were SVG, so those names are only made as PNG.
+def sym(names): return ' '.join(f'{n} {n}-symbolic' for n in names.split())
+P={
+'wifi-0':sym('nm-signal-00 nm-signal-00-secure network-wireless-signal-none'),
+'wifi-1':sym('nm-signal-25 nm-signal-25-secure network-wireless-signal-weak'),
+'wifi-2':sym('nm-signal-50 nm-signal-50-secure network-wireless-signal-ok'),
+'wifi-3':sym('nm-signal-75 nm-signal-75-secure network-wireless-signal-good'),
+'wifi-4':sym('nm-signal-100 nm-signal-100-secure nm-device-wireless network-wireless-signal-excellent network-wireless network-wireless-connected'),
+'wifi-off':sym('nm-no-connection network-offline network-wireless-offline network-wireless-disabled'),
+'cable':sym('nm-device-wired nm-device-wired-secure network-wired network-transmit-receive network-idle'),
+'cable-off':sym('network-wired-disconnected network-wired-offline'),
+'sound-muted':sym('audio-volume-muted'),'sound-low':sym('audio-volume-low'),
+'sound-medium':sym('audio-volume-medium'),'sound-high':sym('audio-volume-high multimedia-volume-control'),
+'battery-missing':sym('battery-missing'),
+'plug':sym('ac-adapter'),
+'bluetooth':sym('blueman-tray blueman bluetooth bluetooth-active preferences-system-bluetooth'),
+'bluetooth-active':sym('blueman-active'),
+'bluetooth-off':sym('blueman-disabled bluetooth-disabled bluetooth-disconnected'),
+}
+for i in range(7):  # nm-applet has 3 stages of 11 frames, and 14 frames for a VPN
+    P[f'wifi-busy-{i+1}']=' '.join([f'nm-stage{s:02}-connecting{f:02}' for s in (1,2,3) for f in range(1,12) if (f-1)*7//11==i]+[f'nm-vpn-connecting{f:02}' for f in range(1,15) if (f-1)//2==i])
+WORDS=[['empty'],['caution'],['low'],[],['good'],['full']]
+for n in range(6):
+    lv=[f'level-{q}' for q in range(0,101,10) if (q+10)//20==n]
+    P[f'battery-{n}']=sym(' '.join('battery-'+x for x in lv+WORDS[n]))
+    P[f'battery-{n}-charging']=sym(' '.join(f'battery-{x}-charging' for x in lv+WORDS[n]))
+P['battery-5']+=' '+sym('battery-level-100-charged battery-full-charged battery')
+M={
+'file-text':'text-x-generic text-plain text-x-preview text-x-generic-template text-markdown application-rtf',
+'file-generic':'application-x-generic application-octet-stream unknown',
+'file-image':'image-x-generic',
+'file-audio':'audio-x-generic',
+'file-video':'video-x-generic',
+'file-package':'package-x-generic application-zip application-x-tar application-x-compressed-tar application-vnd.debian.binary-package application-x-cd-image application-x-iso9660-image',
+'file-web':'text-html application-xhtml+xml',
+'file-script':'text-x-script application-x-shellscript text-x-python text-x-python3 application-javascript text-javascript application-json text-css text-xml application-xml',
+'file-program':'application-x-executable application-x-sharedlib application-x-firmware application-x-addon application-x-desktop',
+'file-font':'font-x-generic',
+'file-document':'x-office-document x-office-document-template',
+'file-sheet':'x-office-spreadsheet x-office-spreadsheet-template text-csv',
+'file-slides':'x-office-presentation x-office-presentation-template',
+'file-drawing':'x-office-drawing x-office-drawing-template',
+'file-pdf':'application-pdf',
+'file-key':'application-certificate application-pgp-keys application-pgp-signature',
+}
+A.update({k:('status',v) for k,v in P.items()});A.update({k:('mimetypes',v) for k,v in M.items()})
 FIX=[16,22,24,32,48,64,128];dirs=[]
 for name,(ctx,al) in A.items():
     main,*rest=al.split()
@@ -49,8 +96,10 @@ for name,(ctx,al) in A.items():
         os.makedirs(d,exist_ok=True); src=f'svg/{"S" if small else "L"}/{name}.svg'
         if isinstance(s,int): ext='png'; subprocess.run(['rsvg-convert','-w',str(s),'-h',str(s),src,'-o',f'{d}/{main}.png'],check=True)
         else: ext='svg'; shutil.copy(src,f'{d}/{main}.svg')
-        for r in rest: os.symlink(f'{main}.{ext}',f'{d}/{r}.{ext}')
-C={'apps':'Applications','places':'Places','devices':'Devices','actions':'Actions'}
+        for r in rest:
+            if ext=='svg' and r.endswith('-symbolic'): continue
+            os.symlink(f'{main}.{ext}',f'{d}/{r}.{ext}')
+C={'apps':'Applications','places':'Places','devices':'Devices','actions':'Actions','status':'Status','mimetypes':'MimeTypes'}
 sec=[]
 for s in FIX+['scalable-small','scalable']:
     for c,l in C.items():
@@ -62,7 +111,8 @@ for s in FIX+['scalable-small','scalable']:
 open(ROOT+'/index.theme','w').write('[Icon Theme]\nName=Trilobite\nComment=Fossil icons for Trilobite OS\nInherits=Adwaita,AdwaitaLegacy,hicolor\nExample=start-here\n\nDirectories='+','.join(dirs)+'\n'+''.join(sec))
 open(ROOT+'/README.md','w').write('''# Trilobite icons
 
-Fossil icons for Trilobite OS (Debian + XFCE). 30 icons, each at 16 to 128 px plus SVG.
+Fossil icons for Trilobite OS (Debian + XFCE). Apps, folders, drives, file types and the panel's Wi-Fi, sound,
+battery and Bluetooth icons, each at 16 to 128 px plus SVG.
 
 ## Install
 

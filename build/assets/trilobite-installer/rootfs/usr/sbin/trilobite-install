@@ -21,7 +21,7 @@ TITLE="Trilobite OS ${VERSION} installer"
 LOG=/var/log/trilobite-install.log
 MIN_DISK_BYTES=$((4 * 1024 * 1024 * 1024))
 LIVE_PKGS="live-boot live-boot-initramfs-tools live-config live-config-systemd live-config-sysvinit live-tools user-setup trilobite-installer"
-KEEP_PKGS="sudo xfce4-terminal grub2-common grub-common grub-pc-bin grub-efi-amd64-bin efibootmgr dosfstools e2fsprogs"
+KEEP_PKGS="sudo xfce4-terminal grub2-common grub-common grub-pc-bin grub-efi-amd64-bin grub-efi-amd64-signed shim-signed efibootmgr dosfstools e2fsprogs"
 USER_GROUPS="sudo audio video netdev plugdev cdrom dip users bluetooth lpadmin scanner"
 TIMEZONES="America/New_York America/Chicago America/Denver America/Phoenix America/Los_Angeles America/Anchorage
 Pacific/Honolulu America/Puerto_Rico America/Toronto America/Mexico_City America/Bogota America/Sao_Paulo
@@ -574,6 +574,13 @@ install_grub() {
 	# grub-mkconfig only writes root=UUID=... when /dev/disk/by-uuid has the link (made by udev)
 	local uuid_root byuuid="" 
 	uuid_root=$(blkid -s UUID -o value "$(part_dev "$DISK" 3)")
+	# Debian's signed GRUB (needed for Secure Boot) always reads its first config from EFI/debian
+	run mkdir -p "$TARGET/boot/efi/EFI/debian"
+	cat >"$TARGET/boot/efi/EFI/debian/grub.cfg" <<EOF
+search.fs_uuid $uuid_root root
+set prefix=(\$root)/boot/grub
+configfile \$prefix/grub.cfg
+EOF
 	if [ ! -e "/dev/disk/by-uuid/$uuid_root" ]; then
 		byuuid="/dev/disk/by-uuid/$uuid_root"
 		mkdir -p /dev/disk/by-uuid

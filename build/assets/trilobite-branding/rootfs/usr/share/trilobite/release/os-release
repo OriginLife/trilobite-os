@@ -1,7 +1,7 @@
-PRETTY_NAME="Trilobite OS 0.1.2"
+PRETTY_NAME="Trilobite OS 0.2"
 NAME="Trilobite OS"
-VERSION_ID="0.1.2"
-VERSION="0.1.2"
+VERSION_ID="0.2"
+VERSION="0.2"
 VERSION_CODENAME=trixie
 ID=trilobite
 ID_LIKE=debian

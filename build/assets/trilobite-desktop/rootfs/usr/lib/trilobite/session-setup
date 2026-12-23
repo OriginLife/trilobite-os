@@ -1,0 +1,26 @@
+#!/bin/sh
+# Runs at every login. Picks the settings that depend on the computer.
+
+# Show the battery icon on laptops only. If the user has already chosen, leave it alone.
+for t in /sys/class/power_supply/*/type; do
+  [ "$(cat "$t" 2>/dev/null)" = Battery ] || continue
+  # Mice and headsets report a battery too. Theirs has scope "Device".
+  [ "$(cat "${t%/type}/scope" 2>/dev/null)" = Device ] && continue
+  xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/show-tray-icon >/dev/null 2>&1 ||
+    xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/show-tray-icon -n -t bool -s true
+  break
+done
+
+# Super+L locks the screen. Accounts made before 0.2 have their own copy of the shortcuts without it, so add it, once.
+K="/commands/custom/<Super>l"; done="${XDG_CONFIG_HOME:-$HOME/.config}/trilobite/super-l-added"
+if [ ! -e "$done" ] && [ "$(xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom/override 2>/dev/null)" = true ]; then
+  xfconf-query -c xfce4-keyboard-shortcuts -p "$K" >/dev/null 2>&1 ||
+    xfconf-query -c xfce4-keyboard-shortcuts -p "$K" -n -t string -s xflock4
+  mkdir -p "${done%/*}" && : > "$done"
+fi
+
+# People don't know the live user's password, so a locked live session would shut them out.
+if [ -e /run/live ]; then
+  xfconf-query -c xfce4-screensaver -p /lock/enabled -n -t bool -s false
+fi
+exit 0

@@ -35,7 +35,11 @@ debs=("$DEBS"/trilobite-*_all.deb)
 
 mkdir -p "$R/pool/main" "$R/dists/stable/main/binary-amd64" "$R/dists/stable/main/binary-all"
 # older versions stay in the pool; apt picks the newest
-cp -f "${debs[@]}" "$R/pool/main/"
+# A version that is already published never changes: computers that have it would not notice. Raise its `version` instead.
+for f in "${debs[@]}"; do
+  n="$(basename "$f")"
+  if [ -e "$R/pool/main/$n" ]; then echo "already published, kept: $n"; else cp "$f" "$R/pool/main/"; fi
+done
 cd "$R"
 
 apt-ftparchive packages pool/main > dists/stable/main/binary-all/Packages
