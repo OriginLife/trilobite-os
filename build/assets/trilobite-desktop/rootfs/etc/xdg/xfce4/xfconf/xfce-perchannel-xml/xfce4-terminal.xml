@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Trilobite OS terminal defaults. xfce4-terminal 1.x keeps its settings in Xfconf; with this channel
+  present as a system default it never looks for a terminalrc file.
+  Palette (fossil tones): slate, rust, lichen, ochre, nacre, shell-pink, seafoam, sandstone,
+  then their brighter forms ending in bone.
+-->
+<channel name="xfce4-terminal" version="1.0">
+  <property name="color-use-theme" type="bool" value="false"/>
+  <property name="color-background" type="string" value="#1F272B"/>
+  <property name="color-foreground" type="string" value="#EFE6D2"/>
+  <property name="color-cursor-use-default" type="bool" value="false"/>
+  <property name="color-cursor" type="string" value="#A9C7CF"/>
+  <property name="color-cursor-foreground" type="string" value="#1F272B"/>
+  <property name="color-selection-use-default" type="bool" value="false"/>
+  <property name="color-selection" type="string" value="#FFFFFF"/>
+  <property name="color-selection-background" type="string" value="#6E97A6"/>
+  <property name="color-bold-use-default" type="bool" value="true"/>
+  <property name="color-bold-is-bright" type="bool" value="true"/>
+  <property name="color-palette" type="string" value="#2F3A40;#C0675A;#8FA876;#D8B26E;#6E97A6;#A88AA4;#7FAFA6;#D8C29D;#5A6870;#E08A7A;#B3C99A;#EFD49A;#A9C7CF;#C9B3C6;#A8D2C8;#EFE6D2"/>
+  <property name="font-use-system" type="bool" value="false"/>
+  <property name="font-name" type="string" value="DejaVu Sans Mono 11"/>
+  <property name="misc-menubar-default" type="bool" value="true"/>
+  <property name="misc-toolbar-default" type="bool" value="false"/>
+  <property name="misc-default-geometry" type="string" value="90x26"/>
+  <property name="misc-cursor-blinks" type="bool" value="true"/>
+  <property name="misc-show-unsafe-paste-dialog" type="bool" value="true"/>
+  <property name="scrolling-lines" type="uint" value="5000"/>
+</channel>

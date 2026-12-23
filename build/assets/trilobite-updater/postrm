@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+UNIT=trilobite-update-check.timer
+if [ -d /run/systemd/system ]; then
+  systemctl --system daemon-reload >/dev/null 2>&1 || true
+fi
+if command -v deb-systemd-helper >/dev/null 2>&1; then
+  case "$1" in
+    remove) deb-systemd-helper mask "$UNIT" >/dev/null || true ;;
+    purge)
+      deb-systemd-helper purge "$UNIT" >/dev/null || true
+      deb-systemd-helper unmask "$UNIT" >/dev/null || true ;;
+  esac
+fi
+if [ "$1" = purge ]; then
+  rm -rf /var/lib/trilobite-updater
+  rm -f /var/log/trilobite-updater.log
+fi
+exit 0

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Update Trilobite
+GenericName=Software Updates
+Comment=Install the latest updates for Trilobite OS
+Exec=trilobite-updater
+Icon=trilobite-logo
+Terminal=false
+Categories=System;PackageManager;
+Keywords=update;upgrade;software;apt;
+StartupNotify=true

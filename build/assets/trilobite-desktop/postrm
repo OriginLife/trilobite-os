@@ -1,0 +1,27 @@
+#!/bin/sh
+# trilobite-desktop postrm: give the replaced files back to their Debian packages.
+set -e
+
+PKG=trilobite-desktop
+XC=/etc/xdg/xfce4/xfconf/xfce-perchannel-xml
+
+undivert() { # path diverted-path
+    # Our copy (a conffile, kept by dpkg on "remove") must go first, or the
+    # rename back would be refused.
+    rm -f "$1"
+    dpkg-divert --quiet --package "$PKG" --remove --rename --divert "$2" "$1"
+}
+
+case "$1" in
+    remove|abort-install|disappear)
+        [ -L /usr/share/backgrounds/xfce/xfce-x.svg ] && rm -f /usr/share/backgrounds/xfce/xfce-x.svg
+        undivert /usr/share/backgrounds/xfce/xfce-x.svg /usr/share/backgrounds/xfce/xfce-x.svg.diverted
+        undivert /etc/xdg/xfce4/helpers.rc /etc/xdg/xfce4/helpers.rc.debian
+        undivert "$XC/xfce4-session.xml"  "$XC/xfce4-session.xml.debian"
+        undivert "$XC/xfce4-keyboard-shortcuts.xml" "$XC/xfce4-keyboard-shortcuts.xml.debian"
+        undivert "$XC/thunar-volman.xml"  "$XC/thunar-volman.xml.debian"
+        undivert "$XC/xsettings.xml"      "$XC/xsettings.xml.debian"
+        ;;
+esac
+
+exit 0

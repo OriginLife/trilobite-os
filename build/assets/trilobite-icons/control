@@ -1,0 +1,7 @@
+Depends: hicolor-icon-theme, adwaita-icon-theme, librsvg2-common
+Recommends: adwaita-icon-theme-legacy
+Description: Trilobite OS icons: every app, folder and drive is a fossil
+ The Trilobite icon theme: an ammonite for the web, a sea scorpion claw for
+ the terminal, scallop shells for folders. Hand-simplified versions are used
+ at 32 px and below. Anything it doesn't cover falls back to Adwaita.
+ All artwork is original and generated from code.

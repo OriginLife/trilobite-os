@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Trilobite OS notification defaults. -->
+<channel name="xfce4-notifyd" version="1.0">
+  <property name="theme" type="string" value="Default"/>
+  <property name="do-fadeout" type="bool" value="true"/>
+  <property name="do-slideout" type="bool" value="false"/>
+</channel>

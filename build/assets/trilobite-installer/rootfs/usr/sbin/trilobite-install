@@ -1,0 +1,846 @@
+#!/bin/bash
+# trilobite-install - install the running Trilobite OS live system to a disk.
+#
+# Interactive (whiptail):  sudo trilobite-install
+# Unattended (tests):      trilobite-install --auto --disk /dev/vda --user NAME --password PW
+#                              [--fullname "Full Name"] [--hostname NAME] [--timezone Area/City] [--yes]
+# Plan only:               add --dry-run (nothing is written)
+# Test-only options:       --source DIR (copy this root instead of the live squashfs), --no-efivars
+#
+# The chosen disk is ERASED. Layout (GPT, boots on BIOS and UEFI):
+#   p1  1 MiB    bios_grub   (GRUB core.img for BIOS boot)
+#   p2  512 MiB  ESP, FAT32  (mounted at /boot/efi)
+#   p3  rest     ext4        (/)
+set -Eeuo pipefail
+umask 022
+export LC_ALL=C.UTF-8 2>/dev/null || export LC_ALL=C
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+VERSION="$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release 2>/dev/null || true)"
+TITLE="Trilobite OS ${VERSION} installer"
+LOG=/var/log/trilobite-install.log
+MIN_DISK_BYTES=$((4 * 1024 * 1024 * 1024))
+LIVE_PKGS="live-boot live-boot-initramfs-tools live-config live-config-systemd live-config-sysvinit live-tools user-setup trilobite-installer"
+KEEP_PKGS="sudo xfce4-terminal grub2-common grub-common grub-pc-bin grub-efi-amd64-bin efibootmgr dosfstools e2fsprogs"
+USER_GROUPS="sudo audio video netdev plugdev cdrom dip users bluetooth lpadmin scanner"
+TIMEZONES="America/New_York America/Chicago America/Denver America/Phoenix America/Los_Angeles America/Anchorage
+Pacific/Honolulu America/Puerto_Rico America/Toronto America/Mexico_City America/Bogota America/Sao_Paulo
+Europe/London Europe/Madrid Europe/Paris Europe/Berlin Europe/Rome Africa/Lagos Asia/Kolkata Asia/Manila
+Asia/Tokyo Australia/Sydney Etc/UTC"
+
+MODE=interactive      # interactive | auto
+DRY_RUN=0
+ASSUME_YES=0
+DISK=""
+NEW_USER=""
+NEW_PASS=""
+FULLNAME=""
+HOSTNAME_NEW="trilobite"
+TZ_NEW="America/New_York"
+SOURCE=""             # root tree to copy
+SOURCE_OPT=""         # --source given
+NO_EFIVARS=0
+ALLOW_LOOP=0          # test only: offer loop devices in the disk menu
+MEDIUM=/run/live/medium   # the mounted live ISO/USB (test only: --medium DIR)
+ESP_FUSE=0            # test only: host kernel without vfat; mount the ESP with fusefat
+UEFI=0
+
+TARGET=""             # mount point of the new root
+SQUASH_MNT=""         # set when we mounted the squashfs ourselves
+CURRENT_STEP="starting"
+PROGRESS_FD_OPEN=0
+
+# ---------------------------------------------------------------- helpers
+ts()   { date '+%Y-%m-%d %H:%M:%S'; }
+log()  { printf '%s %s\n' "$(ts)" "$*"; }
+warn() { printf '%s WARNING: %s\n' "$(ts)" "$*"; }
+die()  { printf '%s ERROR: %s\n' "$(ts)" "$*" >&2; exit 1; }
+
+usage() {
+	sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# run CMD... : log the command, run it, die if it fails (output goes to the log)
+run() {
+	log "+ $*"
+	"$@" || die "command failed ($?): $*"
+}
+# try CMD... : like run, but only warn on failure
+try() {
+	log "+ $*"
+	"$@" || { warn "command failed ($?), continuing: $*"; return 0; }
+}
+# in_target CMD... : run inside the new system
+in_target() { run chroot "$TARGET" "$@"; }
+
+# progress PCT MESSAGE : update the gauge (interactive) and the log
+progress() {
+	CURRENT_STEP="$2"
+	log "[$1%] $2"
+	if [ "$PROGRESS_FD_OPEN" = 1 ]; then
+		printf 'XXX\n%s\n%s\nXXX\n' "$1" "$2" >&3 2>/dev/null || true
+	fi
+}
+
+# partition device name: sda -> sda3, nvme0n1 -> nvme0n1p3, loop0 -> loop0p3
+part_dev() {
+	case "$1" in
+		*[0-9]) printf '%sp%s\n' "$1" "$2" ;;
+		*)      printf '%s%s\n' "$1" "$2" ;;
+	esac
+}
+
+human() { numfmt --to=iec-i --suffix=B --format='%.1f' "$1" 2>/dev/null || printf '%s bytes' "$1"; }
+
+# whole disk that holds the live medium (empty if unknown)
+live_medium_disk() {
+	local src pk
+	src=$(findmnt -n -o SOURCE "$MEDIUM" 2>/dev/null | head -n1) || true
+	[ -n "$src" ] && [ -b "$src" ] || return 0
+	pk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -n1) || true
+	if [ -n "$pk" ]; then printf '/dev/%s\n' "$pk"; else readlink -f "$src"; fi
+}
+
+# true if the disk or any of its partitions is mounted or used as swap
+disk_in_use() {
+	local d="$1" n
+	for n in $(lsblk -lnpo NAME "$d" 2>/dev/null); do
+		if findmnt -n -S "$n" >/dev/null 2>&1; then return 0; fi
+		if grep -qs "^$n " /proc/swaps; then return 0; fi
+	done
+	return 1
+}
+
+disk_size() { lsblk -dnbo SIZE "$1" 2>/dev/null | head -n1 | tr -d ' '; }
+
+disk_model() {
+	local m
+	m=$(lsblk -dno MODEL "$1" 2>/dev/null | head -n1 | sed 's/[[:space:]]*$//') || true
+	printf '%s\n' "${m:-unknown model}"
+}
+
+# candidate disks for the menu: whole disks, no loop/sr/zram, not the live medium, not in use
+list_disks() {
+	local live name type
+	live=$(live_medium_disk)
+	while read -r name type; do
+		case "$type" in loop) [ "$ALLOW_LOOP" = 1 ] || continue ;; disk) ;; *) continue ;; esac
+		case "$name" in /dev/sr*|/dev/zram*|/dev/ram*|/dev/fd*) continue ;; esac
+		case "$name" in /dev/loop*) [ "$ALLOW_LOOP" = 1 ] || continue ;; esac
+		[ -n "$live" ] && [ "$name" = "$live" ] && continue
+		disk_in_use "$name" && continue
+		[ "$(disk_size "$name")" -ge "$MIN_DISK_BYTES" ] 2>/dev/null || continue
+		printf '%s\n' "$name"
+	done < <(lsblk -dnpo NAME,TYPE 2>/dev/null)
+}
+
+valid_username() {
+	[[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
+	[ "$1" != root ] || return 1
+	# must not clash with an account or group that already exists in the system image
+	if [ -f "$SOURCE/etc/passwd" ] && grep -q "^$1:" "$SOURCE/etc/passwd"; then return 1; fi
+	if [ -f "$SOURCE/etc/group" ] && grep -q "^$1:" "$SOURCE/etc/group"; then return 1; fi
+	return 0
+}
+valid_hostname() { [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; }
+valid_timezone() {
+	[[ "$1" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] || return 1
+	[ -f "$SOURCE/usr/share/zoneinfo/$1" ] || [ ! -d "$SOURCE/usr/share/zoneinfo" ]
+}
+
+# --------------------------------------------------------- source detection
+# Sets SOURCE (the pristine root tree to copy). On failure sets SOURCE_ERR and returns 1.
+SOURCE_ERR=""
+detect_source() {
+	local m sq
+	if [ -n "$SOURCE_OPT" ]; then
+		if [ -d "$SOURCE_OPT/etc" ] && [ -d "$SOURCE_OPT/usr" ]; then
+			SOURCE=$(readlink -f "$SOURCE_OPT"); return 0
+		fi
+		SOURCE_ERR="--source $SOURCE_OPT does not look like a root filesystem"; return 1
+	fi
+	m=$(findmnt -rn -o TARGET -t squashfs 2>/dev/null | grep '^/run/live/rootfs' | head -n1) || true
+	if [ -n "$m" ] && [ -d "$m/etc" ]; then SOURCE="$m"; return 0; fi
+	sq="$MEDIUM/live/filesystem.squashfs"
+	if [ ! -f "$sq" ]; then
+		SOURCE_ERR="Cannot find the live system image (no squashfs under /run/live/rootfs and no $sq). The installer only works from a Trilobite OS live session."
+		return 1
+	fi
+	if [ "$DRY_RUN" = 1 ]; then SOURCE="$sq (would be mounted read-only)"; return 0; fi
+	SQUASH_MNT=$(mktemp -d /run/trilobite-squash.XXXXXX)
+	if ! mount -t squashfs -o ro,loop "$sq" "$SQUASH_MNT" >>"$LOG" 2>&1; then
+		rmdir "$SQUASH_MNT" 2>/dev/null; SQUASH_MNT=""
+		SOURCE_ERR="Could not mount $sq"; return 1
+	fi
+	SOURCE="$SQUASH_MNT"
+}
+
+# -------------------------------------------------------------- cleanup
+cleanup() {
+	local rc=$?
+	set +e
+	trap - EXIT ERR INT TERM
+	if [ -n "$TARGET" ] && [ -d "$TARGET" ]; then
+		rm -f "$TARGET/usr/sbin/policy-rc.d" 2>/dev/null
+		sync
+		if findmnt -n "$TARGET" >/dev/null 2>&1 || findmnt -rn -o TARGET | grep -q "^$TARGET/"; then
+			log "unmounting $TARGET"
+			umount -R "$TARGET" 2>/dev/null || { sleep 2; umount -R "$TARGET" 2>/dev/null; } || umount -R -l "$TARGET"
+		fi
+		rmdir "$TARGET" 2>/dev/null
+	fi
+	umount_squash
+	release_disk
+	if [ "$rc" -ne 0 ]; then
+		log "installation FAILED during: $CURRENT_STEP (exit $rc). Full log: $LOG"
+	fi
+	exit "$rc"
+}
+
+umount_squash() {
+	if [ -n "$SQUASH_MNT" ]; then
+		umount "$SQUASH_MNT" 2>/dev/null || umount -l "$SQUASH_MNT" 2>/dev/null
+		rmdir "$SQUASH_MNT" 2>/dev/null
+		SQUASH_MNT=""
+	fi
+	return 0
+}
+
+# Keep the desktop's automounter away from the disk while we repartition it.
+UDEV_HOLD=/run/udev/rules.d/99-trilobite-install.rules
+hold_disk() {
+	local n="${DISK#/dev/}"
+	command -v udevadm >/dev/null 2>&1 || return 0
+	mkdir -p /run/udev/rules.d 2>/dev/null || return 0
+	printf 'SUBSYSTEM=="block", KERNEL=="%s|%s[p0-9]*", ENV{UDISKS_IGNORE}="1"\n' "$n" "$n" >"$UDEV_HOLD" 2>/dev/null || return 0
+	udevadm control --reload >/dev/null 2>&1 || true
+}
+release_disk() {
+	[ -e "$UDEV_HOLD" ] || return 0
+	rm -f "$UDEV_HOLD"
+	udevadm control --reload >/dev/null 2>&1 || true
+}
+
+# ------------------------------------------------------------ the install
+print_plan() {
+	local fw=BIOS
+	[ "$UEFI" = 1 ] && fw=UEFI
+	cat <<EOF
+Trilobite OS ${VERSION} install plan
+  firmware (booted as) : ${fw}  (disk is set up for both BIOS and UEFI)
+  disk (ERASED)        : ${DISK}  $(human "$(disk_size "$DISK" || echo 0)")  $(disk_model "$DISK")
+    $(part_dev "$DISK" 1)  1 MiB    bios_grub
+    $(part_dev "$DISK" 2)  512 MiB  EFI system partition, FAT32, label TRILOEFI -> /boot/efi
+    $(part_dev "$DISK" 3)  rest     ext4, label trilobite-root -> /
+  copy from            : ${SOURCE}
+  user                 : ${NEW_USER} (${FULLNAME}), groups: sudo + desktop groups
+  hostname             : ${HOSTNAME_NEW}
+  timezone             : ${TZ_NEW}
+  keyboard             : US
+  bootloader           : GRUB i386-pc on ${DISK} + x86_64-efi (EFI/BOOT/BOOTX64.EFI$( [ "$UEFI" = 1 ] && echo ' + EFI/trilobite + NVRAM entry'))
+  log                  : ${LOG}
+EOF
+}
+
+wait_for_node() {
+	local dev="$1" name sysdev
+	for _ in $(seq 1 50); do
+		[ -b "$dev" ] && return 0
+		name=${dev#/dev/}
+		if [ -r "/sys/class/block/$name/dev" ]; then
+			sysdev=$(cat "/sys/class/block/$name/dev")
+			mknod "$dev" b "${sysdev%%:*}" "${sysdev##*:}" 2>/dev/null || true
+		fi
+		sleep 0.2
+	done
+	[ -b "$dev" ] || die "partition $dev did not appear"
+}
+
+settle() {
+	if command -v udevadm >/dev/null 2>&1; then udevadm settle --timeout=20 >/dev/null 2>&1 || true; fi
+	sleep 1
+}
+
+do_install() {
+	local p1 p2 p3 uuid_root uuid_esp src_bytes disk_bytes g k groups="" pkgs="" p
+	p1=$(part_dev "$DISK" 1); p2=$(part_dev "$DISK" 2); p3=$(part_dev "$DISK" 3)
+
+	progress 1 "Checking the disk"
+	[ -b "$DISK" ] || die "$DISK is not a block device"
+	disk_in_use "$DISK" && die "$DISK (or one of its partitions) is mounted or in use as swap. Unmount it first."
+	[ -n "$(live_medium_disk)" ] && [ "$(live_medium_disk)" = "$DISK" ] && die "$DISK holds the live system you booted from"
+	disk_bytes=$(disk_size "$DISK")
+	[ "$disk_bytes" -ge "$MIN_DISK_BYTES" ] || die "$DISK is too small ($(human "$disk_bytes")); need at least $(human "$MIN_DISK_BYTES")"
+	src_bytes=$(du -sxb "$SOURCE" 2>/dev/null | cut -f1) || src_bytes=0
+	log "source size: $(human "${src_bytes:-0}")"
+	if [ "${src_bytes:-0}" -gt 0 ] && [ $((src_bytes + 1024*1024*1024)) -gt $((disk_bytes - 600*1024*1024)) ]; then
+		die "$DISK is too small for this system ($(human "$disk_bytes"), system needs about $(human $((src_bytes + 1600*1024*1024))))"
+	fi
+
+	progress 3 "Erasing $DISK"
+	hold_disk
+	for p in $(lsblk -lnpo NAME "$DISK" | tac); do
+		try wipefs -a -f "$p"
+	done
+	run parted -s "$DISK" mklabel gpt
+	run parted -s -a optimal "$DISK" \
+		mkpart biosgrub 1MiB 2MiB set 1 bios_grub on \
+		mkpart ESP fat32 2MiB 514MiB set 2 esp on \
+		mkpart trilobite-root ext4 514MiB 100%
+	try partprobe "$DISK"
+	settle
+	wait_for_node "$p1"; wait_for_node "$p2"; wait_for_node "$p3"
+	try wipefs -a -f "$p2"
+	try wipefs -a -f "$p3"
+
+	progress 6 "Creating filesystems"
+	run mkfs.vfat -F 32 -n TRILOEFI "$p2"
+	run mkfs.ext4 -F -q -L trilobite-root "$p3"
+	settle
+	uuid_root=$(blkid -s UUID -o value "$p3")
+	uuid_esp=$(blkid -s UUID -o value "$p2")
+	if [ -z "$uuid_root" ] || [ -z "$uuid_esp" ]; then die "could not read filesystem UUIDs"; fi
+	log "root UUID=$uuid_root  ESP UUID=$uuid_esp"
+
+	progress 8 "Mounting the new system"
+	TARGET=$(mktemp -d /tmp/trilobite-target.XXXXXX)
+	run mount "$p3" "$TARGET"
+
+	progress 10 "Copying the system (this takes a while)"
+	copy_system
+
+	progress 72 "Preparing the new system"
+	run mkdir -p "$TARGET/boot/efi" "$TARGET/dev" "$TARGET/proc" "$TARGET/sys" "$TARGET/run" "$TARGET/tmp"
+	run chmod 1777 "$TARGET/tmp"
+	if [ "$ESP_FUSE" = 1 ]; then
+		run fusefat -o "rw+,fsname=$p2" "$p2" "$TARGET/boot/efi"
+	else
+		run mount "$p2" "$TARGET/boot/efi"
+	fi
+	run mount --bind /dev "$TARGET/dev"
+	run mount --bind /dev/pts "$TARGET/dev/pts"
+	run mount -t proc proc "$TARGET/proc"
+	run mount --bind /sys "$TARGET/sys"
+	# a private tmpfs instead of the live /run, so package scripts never talk to the live system's systemd
+	run mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$TARGET/run"
+	if [ "$UEFI" = 1 ] && [ "$NO_EFIVARS" = 0 ] && [ -d /sys/firmware/efi/efivars ]; then
+		try mount --bind /sys/firmware/efi/efivars "$TARGET/sys/firmware/efi/efivars"
+	fi
+	printf '#!/bin/sh\nexit 101\n' > "$TARGET/usr/sbin/policy-rc.d"
+	chmod 0755 "$TARGET/usr/sbin/policy-rc.d"
+
+	progress 74 "Writing system settings"
+	cat > "$TARGET/etc/fstab" <<EOF
+# /etc/fstab - written by trilobite-install
+# <file system>                            <mount point>  <type>  <options>          <dump> <pass>
+UUID=${uuid_root}  /              ext4    errors=remount-ro  0      1
+UUID=${uuid_esp}                             /boot/efi      vfat    umask=0077         0      1
+EOF
+	make_swapfile
+	printf '%s\n' "$HOSTNAME_NEW" > "$TARGET/etc/hostname"
+	cat > "$TARGET/etc/hosts" <<EOF
+127.0.0.1	localhost
+127.0.1.1	${HOSTNAME_NEW}
+
+::1	localhost ip6-localhost ip6-loopback
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+EOF
+	if [ -f "$TARGET/usr/share/zoneinfo/$TZ_NEW" ]; then
+		run ln -sfn "/usr/share/zoneinfo/$TZ_NEW" "$TARGET/etc/localtime"
+		printf '%s\n' "$TZ_NEW" > "$TARGET/etc/timezone"
+	else
+		warn "timezone data for $TZ_NEW not found in the new system; leaving the clock on UTC"
+	fi
+
+	progress 76 "Creating your account"
+	if chroot "$TARGET" getent passwd "$NEW_USER" >/dev/null 2>&1; then
+		die "user $NEW_USER already exists in the system image"
+	fi
+	for g in $USER_GROUPS; do
+		if chroot "$TARGET" getent group "$g" >/dev/null 2>&1; then groups="${groups:+$groups,}$g"; fi
+	done
+	in_target useradd -m -s /bin/bash -c "$FULLNAME" ${groups:+-G "$groups"} "$NEW_USER"
+	log "+ chpasswd (password not logged)"
+	printf '%s:%s\n' "$NEW_USER" "$NEW_PASS" | chroot "$TARGET" chpasswd || die "setting the password failed"
+	in_target passwd -l root
+
+	progress 78 "Removing live-session-only parts"
+	# drop the live initrds first: package scripts then skip rebuilding them, and we build fresh ones below
+	restore_kernel
+	ls "$TARGET"/boot/vmlinuz-* >/dev/null 2>&1 || die "no kernel found in $TARGET/boot"
+	rm -f "$TARGET"/boot/initrd.img-*
+	for p in $LIVE_PKGS; do
+		if chroot "$TARGET" dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null | grep -qx installed; then
+			pkgs="$pkgs $p"
+		fi
+	done
+	if [ -n "$pkgs" ]; then
+		# shellcheck disable=SC2086
+		in_target env DEBIAN_FRONTEND=noninteractive dpkg --purge $pkgs
+	fi
+	pkgs=""
+	for p in $KEEP_PKGS; do
+		if chroot "$TARGET" dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null | grep -qx installed; then
+			pkgs="$pkgs $p"
+		fi
+	done
+	if [ -n "$pkgs" ] && [ -x "$TARGET/usr/bin/apt-mark" ]; then
+		# keep the bootloader and sudo when the installer's dependencies would be autoremoved
+		# shellcheck disable=SC2086
+		try chroot "$TARGET" apt-mark manual $pkgs
+	fi
+	rm -rf "$TARGET/etc/live" "$TARGET/var/lib/live" "$TARGET/var/log/live" \
+		"$TARGET/usr/share/applications/trilobite-install.desktop" \
+		"$TARGET/etc/xdg/autostart/trilobite-live-trust.desktop" \
+		"$TARGET/usr/lib/live/config/1200-trilobite-desktop-icon" \
+		"$TARGET/etc/sudoers.d/live" "$TARGET/var/log/trilobite-install.log"
+	rm -f "$TARGET"/home/*/Desktop/trilobite-install.desktop
+	fix_lightdm
+
+	progress 82 "Building the startup image (initramfs)"
+	mkdir -p "$TARGET/etc/initramfs-tools/conf.d"
+	printf 'RESUME=none\n' > "$TARGET/etc/initramfs-tools/conf.d/resume"
+	if [ -f "$TARGET/etc/initramfs-tools/initramfs.conf" ]; then
+		sed -i -E 's/^MODULES=.*/MODULES=most/' "$TARGET/etc/initramfs-tools/initramfs.conf"
+	fi
+	in_target update-initramfs -c -k all
+	for k in "$TARGET"/boot/vmlinuz-*; do
+		k=${k##*/vmlinuz-}
+		[ -s "$TARGET/boot/initrd.img-$k" ] || die "initramfs for kernel $k was not created"
+		log "initramfs for $k: $(du -h "$TARGET/boot/initrd.img-$k" | cut -f1)"
+	done
+
+	progress 90 "Installing the boot loader (GRUB)"
+	install_grub
+
+	progress 96 "Finishing"
+	: > "$TARGET/etc/machine-id"
+	rm -f "$TARGET/var/lib/dbus/machine-id"
+	rm -f "$TARGET/usr/sbin/policy-rc.d"
+	cp -f "$LOG" "$TARGET/var/log/trilobite-install.log" 2>/dev/null || true
+	chmod 0600 "$TARGET/var/log/trilobite-install.log" 2>/dev/null || true
+	sync
+	progress 98 "Unmounting"
+	run umount -R "$TARGET"
+	rmdir "$TARGET" 2>/dev/null || true
+	TARGET=""
+	sync
+	progress 100 "Done"
+}
+
+copy_system() {
+	local opts=(-aHAXx --numeric-ids --no-inc-recursive --info=progress2
+		--exclude=/proc/* --exclude=/sys/* --exclude=/dev/* --exclude=/run/*
+		--exclude=/tmp/* --exclude=/mnt/* --exclude=/media/* --exclude=/lost+found
+		--exclude=/var/tmp/* --exclude=/var/cache/apt/archives/*.deb
+		--exclude=/etc/machine-id --exclude=/swapfile)
+	log "+ rsync ${opts[*]} $SOURCE/ $TARGET/"
+	# rsync prints "  1,234,567  42%  ..." with \r; map 0..100 to gauge 10..70
+	set +e
+	rsync "${opts[@]}" "$SOURCE"/ "$TARGET"/ 2>>"$LOG.rsync-err" \
+		| stdbuf -oL tr '\r' '\n' \
+		| { last=-1; while read -r line; do
+				# no subprocesses here: rsync prints thousands of lines and would wait for us
+				[[ "$line" =~ ([0-9]{1,3})% ]] || continue
+				pct=${BASH_REMATCH[1]}
+				[ "$pct" -ne "$last" ] || continue
+				last=$pct
+				g=$((10 + pct * 60 / 100))
+				if [ $((pct % 10)) -eq 0 ]; then log "copy ${pct}%"; fi
+				if [ "$PROGRESS_FD_OPEN" = 1 ]; then
+					printf 'XXX\n%s\nCopying the system... %s%%\nXXX\n' "$g" "$pct" >&3 2>/dev/null || true
+				fi
+			done; }
+	local rsync_rc=${PIPESTATUS[0]}
+	set -e
+	if [ -s "$LOG.rsync-err" ]; then cat "$LOG.rsync-err"; fi
+	rm -f "$LOG.rsync-err"
+	# 24 = "some source files vanished": impossible on the read-only squashfs, harmless if it happens
+	if [ "$rsync_rc" -eq 24 ]; then warn "some source files vanished during the copy (rsync exit 24)"
+	elif [ "$rsync_rc" -ne 0 ]; then die "copying the system failed (rsync exit $rsync_rc); is the disk large enough?"; fi
+	log "copy finished: $(df -h --output=used "$TARGET" | tail -n1 | tr -d ' ') used on the new root"
+}
+
+# kernel version from a bzImage header ("6.12.x+deb13-amd64"), empty if unreadable
+kernel_version_of() {
+	local f="$1" off
+	[ "$(dd if="$f" bs=1 skip=514 count=4 status=none 2>/dev/null)" = HdrS ] || return 0
+	off=$(od -An -tu2 -j526 -N2 "$f" | tr -d ' ')
+	[ -n "$off" ] || return 0
+	dd if="$f" bs=1 skip=$((off + 512)) count=128 status=none 2>/dev/null | tr '\0' '\n' | head -n1 | cut -d' ' -f1
+}
+
+# The live image may leave /boot out of the squashfs (the kernel sits next to it on the
+# medium as live/vmlinuz). Put a kernel back in /boot for every module tree that lacks one.
+restore_kernel() {
+	local mdir ver cand found nmods
+	nmods=$(find "$TARGET/lib/modules" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)
+	for mdir in "$TARGET"/lib/modules/*/; do
+		[ -d "$mdir" ] || continue
+		ver=$(basename "$mdir")
+		[ -f "$mdir/modules.dep" ] || [ -d "$mdir/kernel" ] || continue
+		[ -s "$TARGET/boot/vmlinuz-$ver" ] && continue
+		found=""
+		for cand in "$MEDIUM/live/vmlinuz-$ver" "$MEDIUM"/live/vmlinuz* "$MEDIUM"/boot/vmlinuz* /boot/vmlinuz-"$ver"; do
+			[ -f "$cand" ] || continue
+			if [ "$(kernel_version_of "$cand")" = "$ver" ]; then found="$cand"; break; fi
+			# unreadable header but only one kernel version in the image: accept it
+			if [ -z "$(kernel_version_of "$cand")" ] && [ "$nmods" -eq 1 ] && [ -z "$found" ]; then found="$cand"; fi
+		done
+		[ -n "$found" ] || die "the system image has no /boot/vmlinuz-$ver and no matching kernel was found on the live medium ($MEDIUM/live/)"
+		log "restoring kernel $ver from $found"
+		run mkdir -p "$TARGET/boot"
+		run cp "$found" "$TARGET/boot/vmlinuz-$ver"
+		run chmod 0644 "$TARGET/boot/vmlinuz-$ver"
+	done
+}
+
+make_swapfile() {
+	local avail_kb size_mb
+	avail_kb=$(df -Pk "$TARGET" | awk 'NR==2{print $4}')
+	if [ "$avail_kb" -gt $((8 * 1024 * 1024)) ]; then size_mb=1024
+	elif [ "$avail_kb" -gt $((2 * 1024 * 1024)) ]; then size_mb=512
+	else log "not enough free space for a swap file, skipping"; return 0; fi
+	log "creating a ${size_mb} MiB swap file"
+	if ! fallocate -l "${size_mb}M" "$TARGET/swapfile" 2>/dev/null; then
+		run dd if=/dev/zero of="$TARGET/swapfile" bs=1M count="$size_mb" status=none
+	fi
+	run chmod 0600 "$TARGET/swapfile"
+	run mkswap -L trilobite-swap "$TARGET/swapfile"
+	printf '/swapfile                                  none           swap    sw                 0      0\n' >> "$TARGET/etc/fstab"
+}
+
+fix_lightdm() {
+	local f
+	for f in "$TARGET/etc/lightdm/lightdm.conf" "$TARGET"/etc/lightdm/lightdm.conf.d/*.conf; do
+		[ -f "$f" ] || continue
+		if grep -Eq '^[[:space:]]*autologin-(user|user-timeout|session)[[:space:]]*=' "$f"; then
+			warn "disabling autologin lines in ${f#"$TARGET"}"
+			sed -i -E 's/^([[:space:]]*autologin-(user|user-timeout|session)[[:space:]]*=)/#\1/' "$f"
+		fi
+	done
+}
+
+install_grub() {
+	local dmap="" efi_ok=0
+	mkdir -p "$TARGET/etc/default/grub.d"
+	# if the squashfs left /boot out, take the GRUB theme from the live medium's own boot menu
+	if [ ! -f "$TARGET/boot/grub/themes/trilobite/theme.txt" ] && [ -f "$MEDIUM/boot/grub/themes/trilobite/theme.txt" ]; then
+		run mkdir -p "$TARGET/boot/grub/themes"
+		run cp -r "$MEDIUM/boot/grub/themes/trilobite" "$TARGET/boot/grub/themes/"
+	fi
+	if [ ! -f "$TARGET/etc/default/grub" ] && [ -f "$TARGET/usr/share/grub/default/grub" ]; then
+		run cp "$TARGET/usr/share/grub/default/grub" "$TARGET/etc/default/grub"
+	fi
+	{
+		echo '# Trilobite OS boot menu settings (written by trilobite-install)'
+		echo 'GRUB_DISTRIBUTOR="Trilobite OS"'
+		echo 'GRUB_TIMEOUT=3'
+		echo 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"'
+		echo 'GRUB_DISABLE_OS_PROBER=true'
+		echo 'GRUB_DISABLE_RECOVERY=false'
+		if [ -f "$TARGET/boot/grub/themes/trilobite/theme.txt" ]; then
+			echo 'GRUB_TERMINAL_OUTPUT=gfxterm'
+			echo 'GRUB_GFXMODE=auto'
+			echo 'GRUB_THEME=/boot/grub/themes/trilobite/theme.txt'
+		fi
+	} > "$TARGET/etc/default/grub.d/trilobite.cfg"
+	[ -f "$TARGET/boot/grub/themes/trilobite/theme.txt" ] || warn "GRUB theme not found in the new system; using the plain menu"
+	[ -e "$TARGET/etc/kernel/postinst.d/zz-trilobite-grub" ] || \
+		warn "/etc/kernel/postinst.d/zz-trilobite-grub is missing: future kernel updates will not refresh the boot menu automatically"
+
+	# GRUB cannot always map loop devices to a BIOS drive on its own
+	case "$DISK" in
+		/dev/loop*) dmap="$TARGET/boot/grub/device.map"; mkdir -p "$TARGET/boot/grub"
+		            printf '(hd0) %s\n' "$DISK" > "$dmap" ;;
+	esac
+
+	in_target grub-install --target=i386-pc "$DISK"
+	in_target grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+		--bootloader-id=trilobite --removable --no-nvram
+	if [ "$UEFI" = 1 ] && [ "$NO_EFIVARS" = 0 ]; then
+		log "+ grub-install --target=x86_64-efi (NVRAM entry)"
+		if chroot "$TARGET" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=trilobite; then
+			efi_ok=1
+		else
+			warn "could not add a UEFI boot entry; the disk still boots through EFI/BOOT/BOOTX64.EFI"
+		fi
+		if [ "$efi_ok" = 1 ]; then try chroot "$TARGET" efibootmgr; fi
+	fi
+	[ -f "$TARGET/boot/efi/EFI/BOOT/BOOTX64.EFI" ] || die "EFI loader was not written"
+	if [ -n "$dmap" ]; then rm -f "$dmap"; fi
+
+	# grub-mkconfig only writes root=UUID=... when /dev/disk/by-uuid has the link (made by udev)
+	local uuid_root byuuid="" 
+	uuid_root=$(blkid -s UUID -o value "$(part_dev "$DISK" 3)")
+	if [ ! -e "/dev/disk/by-uuid/$uuid_root" ]; then
+		byuuid="/dev/disk/by-uuid/$uuid_root"
+		mkdir -p /dev/disk/by-uuid
+		ln -sfn "$(part_dev "$DISK" 3)" "$byuuid"
+		log "created missing $byuuid for grub-mkconfig"
+	fi
+	if [ -x "$TARGET/usr/sbin/grub-mkconfig" ]; then
+		in_target grub-mkconfig -o /boot/grub/grub.cfg
+	else
+		in_target update-grub
+	fi
+	if [ -n "$byuuid" ]; then rm -f "$byuuid"; fi
+	grep -q '^[[:space:]]*linux[[:space:]]' "$TARGET/boot/grub/grub.cfg" || die "grub.cfg has no kernel entry"
+	grep -q "^[[:space:]]*linux[[:space:]].*root=UUID=$uuid_root" "$TARGET/boot/grub/grub.cfg" || die "grub.cfg does not use root=UUID=$uuid_root"
+}
+
+# -------------------------------------------------------------- interactive UI
+W() { whiptail --backtitle "$TITLE" "$@" 3>&1 1>&2 2>&3; }
+
+ask_quit() {
+	if whiptail --backtitle "$TITLE" --title "Quit" --yesno "Quit the installer? Nothing has been changed on your disks." 8 64; then
+		clear; echo "Installer cancelled. Nothing was changed."; exit 0
+	fi
+}
+
+ui_collect() {
+	local items=() d sz model choice typed name pass1 pass2 sugg tzitems=() z
+
+	whiptail --backtitle "$TITLE" --title "Welcome" --yes-button "Continue" --no-button "Quit" --yesno \
+"Welcome to Trilobite OS ${VERSION}!
+
+This installs Trilobite OS on this computer's disk.
+
+WARNING: the disk you choose will be COMPLETELY ERASED. Everything on it
+(other systems, files, partitions) will be lost. Back up first.
+
+Installing next to Windows or another system (dual boot) is not supported." 16 76 || ask_quit_or_exit
+
+	# ---- disk
+	while :; do
+		items=()
+		while read -r d; do
+			[ -n "$d" ] || continue
+			sz=$(human "$(disk_size "$d")")
+			model=$(disk_model "$d" | cut -c1-34)
+			items+=("$d" "$sz  $model")
+		done < <(list_disks)
+		if [ "${#items[@]}" -eq 0 ]; then
+			whiptail --backtitle "$TITLE" --title "No disk found" --msgbox \
+"No disk was found to install on. Disks must be at least $(human "$MIN_DISK_BYTES"), not mounted, and not the USB stick or DVD you booted from." 10 72
+			clear; exit 1
+		fi
+		choice=$(W --title "Choose a disk" --menu "Pick the disk to install Trilobite OS on.\nIt will be ERASED." 18 76 8 "${items[@]}") || { ask_quit; continue; }
+		DISK="$choice"
+		name=${DISK#/dev/}
+		typed=$(W --title "Erase ${DISK}?" --inputbox \
+"Everything on this disk will be erased:
+
+    ${DISK}   $(human "$(disk_size "$DISK")")   $(disk_model "$DISK")
+
+To confirm, type the disk name exactly:  ${name}" 14 76 "") || { ask_quit; continue; }
+		if [ "$typed" = "$name" ] || [ "$typed" = "$DISK" ]; then break; fi
+		whiptail --backtitle "$TITLE" --title "Not confirmed" --msgbox "The name you typed did not match ${name}. Nothing was changed." 8 64
+	done
+
+	# ---- user
+	while :; do
+		FULLNAME=$(W --title "Your name" --inputbox "Your full name (shown on the login screen):" 9 70 "$FULLNAME") || { ask_quit; continue; }
+		FULLNAME=$(printf '%s' "$FULLNAME" | tr -d ':,=\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+		break
+	done
+	sugg=$(printf '%s' "${FULLNAME%% *}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+	[[ "$sugg" =~ ^[a-z_] ]] || sugg=""
+	while :; do
+		NEW_USER=$(W --title "Username" --inputbox "Username for logging in (lowercase letters, digits, - and _; starts with a letter):" 10 70 "${NEW_USER:-$sugg}") || { ask_quit; continue; }
+		if valid_username "$NEW_USER"; then break; fi
+		whiptail --backtitle "$TITLE" --title "Invalid username" --msgbox "\"$NEW_USER\" can't be used. Use up to 32 lowercase letters, digits, - or _, starting with a letter. It also can't be root or a name the system already uses (like daemon or audio)." 10 70
+	done
+	[ -n "$FULLNAME" ] || FULLNAME="$NEW_USER"
+	while :; do
+		pass1=$(W --title "Password" --passwordbox "Password for ${NEW_USER} (also used for admin tasks):" 9 70) || { ask_quit; continue; }
+		pass2=$(W --title "Password" --passwordbox "Type the password again:" 9 70) || { ask_quit; continue; }
+		if [ -z "$pass1" ]; then
+			whiptail --backtitle "$TITLE" --msgbox "The password can't be empty." 8 50; continue
+		fi
+		if [ "$pass1" != "$pass2" ]; then
+			whiptail --backtitle "$TITLE" --msgbox "The passwords didn't match. Try again." 8 50; continue
+		fi
+		if [ "${#pass1}" -lt 4 ]; then
+			whiptail --backtitle "$TITLE" --yesno "That password is very short. Use it anyway?" 8 50 || continue
+		fi
+		NEW_PASS="$pass1"; break
+	done
+	while :; do
+		HOSTNAME_NEW=$(W --title "Computer name" --inputbox "Name for this computer on the network:" 9 70 "$HOSTNAME_NEW") || { ask_quit; continue; }
+		HOSTNAME_NEW=$(printf '%s' "$HOSTNAME_NEW" | tr '[:upper:]' '[:lower:]')
+		if valid_hostname "$HOSTNAME_NEW"; then break; fi
+		whiptail --backtitle "$TITLE" --msgbox "Use letters, digits and - only (not at the start or end), up to 63 characters." 8 70
+		HOSTNAME_NEW="trilobite"
+	done
+
+	# ---- timezone
+	tzitems=()
+	for z in $TIMEZONES; do valid_timezone "$z" && tzitems+=("$z" ""); done
+	tzitems+=("Other" "type a zone, e.g. Europe/Oslo")
+	while :; do
+		z=$(W --title "Time zone" --default-item "$TZ_NEW" --menu "Choose your time zone:" 20 70 12 "${tzitems[@]}") || { ask_quit; continue; }
+		if [ "$z" = "Other" ]; then
+			z=$(W --title "Time zone" --inputbox "Type a time zone (Area/City), for example Europe/Oslo or America/Halifax:" 10 70 "") || continue
+		fi
+		if valid_timezone "$z"; then TZ_NEW="$z"; break; fi
+		whiptail --backtitle "$TITLE" --msgbox "\"$z\" is not a known time zone." 8 60
+	done
+
+	whiptail --backtitle "$TITLE" --title "Keyboard" --msgbox "The keyboard layout stays US English.\nYou can change it after installing in Settings > Keyboard > Layout." 9 70
+
+	# ---- final confirmation
+	whiptail --backtitle "$TITLE" --title "Ready to install" --defaultno --yes-button "Erase and install" --no-button "Quit" --yesno \
+"Disk:      ${DISK}  $(human "$(disk_size "$DISK")")  $(disk_model "$DISK" | cut -c1-30)
+           ALL DATA ON ${DISK} WILL BE ERASED
+Name:      ${FULLNAME}
+Username:  ${NEW_USER}
+Computer:  ${HOSTNAME_NEW}
+Time zone: ${TZ_NEW}
+Keyboard:  US
+
+Erase ${DISK} and install Trilobite OS now?" 18 76 || { clear; echo "Installer cancelled. Nothing was changed."; exit 0; }
+}
+
+ask_quit_or_exit() { clear; echo "Installer cancelled. Nothing was changed."; exit 0; }
+
+# ------------------------------------------------------------------ main
+parse_args() {
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--auto)       MODE=auto ;;
+			--dry-run)    DRY_RUN=1 ;;
+			--yes|-y)     ASSUME_YES=1 ;;
+			--disk)       DISK="${2:?--disk needs a value}"; shift ;;
+			--user)       NEW_USER="${2:?--user needs a value}"; shift ;;
+			--password)   NEW_PASS="${2?--password needs a value}"; shift ;;
+			--fullname)   FULLNAME="${2?--fullname needs a value}"; shift ;;
+			--hostname)   HOSTNAME_NEW="${2:?--hostname needs a value}"; shift ;;
+			--timezone)   TZ_NEW="${2:?--timezone needs a value}"; shift ;;
+			--source)     SOURCE_OPT="${2:?--source needs a value}"; shift ;;
+			--no-efivars) NO_EFIVARS=1 ;;
+			--allow-loop) ALLOW_LOOP=1 ;;
+			--esp-fusefat) ESP_FUSE=1 ;;
+			--medium)     MEDIUM="${2:?--medium needs a value}"; shift ;;
+			--log)        LOG="${2:?--log needs a value}"; shift ;;
+			-h|--help)    usage; exit 0 ;;
+			*) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
+		esac
+		shift
+	done
+}
+
+main() {
+	parse_args "$@"
+	[ "$(id -u)" -eq 0 ] || { echo "trilobite-install must run as root (try: sudo trilobite-install)" >&2; exit 1; }
+	[ -d /sys/firmware/efi ] && UEFI=1
+	for c in parted wipefs mkfs.vfat mkfs.ext4 rsync blkid findmnt lsblk chroot numfmt; do
+		command -v "$c" >/dev/null 2>&1 || { echo "missing tool: $c" >&2; exit 1; }
+	done
+	mkdir -p "$(dirname "$LOG")"
+
+	if [ "$MODE" = auto ]; then
+		[ -n "$DISK" ] || { echo "--auto needs --disk" >&2; exit 2; }
+		[ -n "$NEW_PASS" ] || { echo "--auto needs a non-empty --password" >&2; exit 2; }
+		HOSTNAME_NEW=$(printf '%s' "$HOSTNAME_NEW" | tr '[:upper:]' '[:lower:]')
+		valid_hostname "$HOSTNAME_NEW" || { echo "invalid --hostname" >&2; exit 2; }
+		FULLNAME=$(printf '%s' "${FULLNAME:-$NEW_USER}" | tr -d ':,=\n')
+		DISK=$(readlink -f "$DISK")
+		[ -b "$DISK" ] || { echo "$DISK is not a block device" >&2; exit 2; }
+		exec > >(tee -a "$LOG") 2>&1
+		trap cleanup EXIT
+		trap 'exit 130' INT TERM
+		log "trilobite-install ${VERSION} (unattended) starting"
+		detect_source || die "$SOURCE_ERR"
+		if [ -z "$NEW_USER" ] || ! valid_username "$NEW_USER"; then
+			die "--user must match ^[a-z_][a-z0-9_-]{0,31}\$ and not be root or an existing system account/group"
+		fi
+		valid_timezone "$TZ_NEW" || die "unknown --timezone $TZ_NEW"
+		print_plan
+		if [ "$DRY_RUN" = 1 ]; then log "dry run: nothing was changed"; exit 0; fi
+		if [ "$ASSUME_YES" != 1 ]; then
+			if [ -t 0 ]; then
+				read -r -p "Type ERASE to erase ${DISK} and install: " a
+				[ "$a" = ERASE ] || die "not confirmed"
+			else
+				die "refusing to erase ${DISK} without --yes"
+			fi
+		fi
+		do_install 3>/dev/null
+		log "installation complete. Remove the install media and reboot."
+		exit 0
+	fi
+
+	# interactive
+	command -v whiptail >/dev/null 2>&1 || { echo "whiptail is missing" >&2; exit 1; }
+	# Trilobite palette approximated with the 16 terminal colours: bone dialogs on a nacre backdrop
+	export NEWT_COLORS="${NEWT_COLORS:-root=white,cyan
+roottext=white,cyan
+window=black,lightgray
+border=black,lightgray
+shadow=black,gray
+title=black,lightgray
+textbox=black,lightgray
+button=black,cyan
+actbutton=white,blue
+compactbutton=black,lightgray
+entry=black,white
+disentry=gray,lightgray
+label=black,lightgray
+listbox=black,lightgray
+actlistbox=white,blue
+sellistbox=black,cyan
+actsellistbox=white,blue
+emptyscale=,gray
+fullscale=,cyan
+helpline=white,blue}"
+	: >> "$LOG"; chmod 0600 "$LOG"
+	trap 'umount_squash' EXIT
+	if ! detect_source; then
+		whiptail --backtitle "$TITLE" --title "Cannot install" --msgbox "$SOURCE_ERR" 12 76
+		clear; exit 1
+	fi
+	if [ "$DRY_RUN" = 1 ]; then
+		ui_collect
+		clear; print_plan; echo "dry run: nothing was changed"; exit 0
+	fi
+	ui_collect
+	local rc=0
+	set +e
+	(
+		set -Eeuo pipefail
+		PROGRESS_FD_OPEN=1
+		trap cleanup EXIT
+		trap 'exit 130' INT TERM
+		# keep going if the terminal window is closed; progress writes then just fail
+		trap '' HUP PIPE
+		log "trilobite-install ${VERSION} (interactive) starting"
+		print_plan
+		do_install
+	) 3>&1 >>"$LOG" 2>&1 | whiptail --backtitle "$TITLE" --title "Installing Trilobite OS" --gauge "Starting..." 9 72 0
+	rc=${PIPESTATUS[0]}
+	set -e
+	if [ "$rc" -ne 0 ]; then
+		whiptail --backtitle "$TITLE" --title "Installation failed" --msgbox \
+"Sorry, the installation failed.
+
+$(grep -E 'ERROR|FAILED' "$LOG" | tail -n 3 | cut -c21-200)
+
+The full log is in ${LOG}. Your disk may be left partly written; you can run the installer again." 18 76
+		clear; exit 1
+	fi
+	whiptail --backtitle "$TITLE" --title "Done" --msgbox \
+"Trilobite OS is installed!
+
+Remove the install media and reboot.
+
+Log in as ${NEW_USER} with the password you chose." 13 64
+	if whiptail --backtitle "$TITLE" --title "Reboot" --defaultno --yesno "Reboot now? (Remove the USB stick or DVD first.)" 8 64; then
+		systemctl reboot || reboot
+	fi
+	clear
+	exit 0
+}
+
+main "$@"

@@ -1,0 +1,6 @@
+Depends: whiptail, parted, dosfstools, e2fsprogs, rsync, grub-pc-bin, grub-efi-amd64-bin, grub2-common, efibootmgr, xfce4-terminal, sudo
+Description: Trilobite OS text installer (live session only)
+ trilobite-install copies the running Trilobite OS live system to a disk
+ (erasing it), creates the user account and installs GRUB for both BIOS
+ and UEFI. It also puts an "Install Trilobite OS" launcher on the live
+ desktop. The installer removes this package from the installed system.

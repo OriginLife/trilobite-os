@@ -1,0 +1,12 @@
+[Unit]
+Description=Check for Trilobite OS updates
+Documentation=file:///usr/bin/trilobite-updater
+ConditionPathExists=!/run/live
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/trilobite-updater/helper check-quiet
+Nice=10
+IOSchedulingClass=idle

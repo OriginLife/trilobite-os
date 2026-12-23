@@ -1,0 +1,7 @@
+Depends: librsvg2-common
+Description: Trilobite OS look: fossil GTK and window theme, trilobite icons, wallpapers, boot theme
+ The Trilobite GTK3 theme (Adwaita recoloured to bone, sandstone, slate and
+ nacre) with XFCE panel and Whisker menu styling, the Trilobite xfwm4 window
+ theme, the trilobite-menu and trilobite-logo icons, the Cambrian sea and rock
+ strata wallpapers with a login background, and the Trilobite GRUB theme.
+ All artwork is original and generated from code.

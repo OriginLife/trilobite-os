@@ -1,0 +1,24 @@
+#!/bin/sh
+# trilobite-desktop preinst: move Debian's copies of the files we replace out of the way.
+set -e
+
+PKG=trilobite-desktop
+XC=/etc/xdg/xfce4/xfconf/xfce-perchannel-xml
+
+divert() { # path diverted-path
+    dpkg-divert --quiet --package "$PKG" --add --rename --divert "$2" "$1"
+}
+
+case "$1" in
+    install|upgrade)
+        divert "$XC/xsettings.xml"      "$XC/xsettings.xml.debian"
+        divert "$XC/xfce4-session.xml"  "$XC/xfce4-session.xml.debian"
+        divert "$XC/xfce4-keyboard-shortcuts.xml" "$XC/xfce4-keyboard-shortcuts.xml.debian"
+        divert "$XC/thunar-volman.xml"  "$XC/thunar-volman.xml.debian"
+        divert /etc/xdg/xfce4/helpers.rc /etc/xdg/xfce4/helpers.rc.debian
+        # xfdesktop's built-in fallback wallpaper; postinst points it at ours.
+        divert /usr/share/backgrounds/xfce/xfce-x.svg /usr/share/backgrounds/xfce/xfce-x.svg.diverted
+        ;;
+esac
+
+exit 0

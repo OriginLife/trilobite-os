@@ -1,0 +1,12 @@
+#!/bin/sh
+# trilobite-theme postrm
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+  d=/usr/share/backgrounds/trilobite
+  if [ -L "$d/default.png" ]; then rm -f "$d/default.png"; fi
+  rmdir "$d" 2>/dev/null || true
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q /usr/share/icons/hicolor || true
+  fi
+fi
+exit 0

@@ -1,0 +1,47 @@
+#!/bin/sh
+# trilobite-branding postinst: put Trilobite's identity files in place.
+set -e
+SRC=/usr/share/trilobite/release
+STATE=/var/lib/trilobite-branding
+PKG=trilobite-branding
+
+# os-release: divert base-files' copy to /usr/lib/os-release.debian, so a
+# base-files upgrade writes there and never puts "Debian" back. base-files is
+# Essential, so the file is copied aside (--no-rename) and never goes missing.
+divert() {
+  t="$1"
+  if [ "$(dpkg-divert --listpackage "$t" 2>/dev/null || true)" != "$PKG" ]; then
+    if [ -e "$t" ] && [ ! -e "$t.debian" ]; then cp -p "$t" "$t.debian"; fi
+    dpkg-divert --package "$PKG" --no-rename --divert "$t.debian" --add "$t" >/dev/null
+  fi
+}
+
+# /etc/issue and /etc/issue.net are conffiles of base-files. Debian policy says
+# not to divert conffiles, so overwrite them instead: dpkg never replaces a
+# changed conffile silently (and the Trilobite updater keeps the local copy).
+# Debian's version is kept in $STATE for removal.
+replace_conffile() {
+  t="$1" ours="$2" save="$STATE/$(basename "$1").debian"
+  if [ -e "$t" ] && [ ! -e "$save" ] && ! cmp -s "$t" "$ours"; then
+    cp -p "$t" "$save"
+  fi
+  if ! cmp -s "$t" "$ours" 2>/dev/null; then
+    cp "$ours" "$t.trilobite-tmp" && chmod 644 "$t.trilobite-tmp" && mv -f "$t.trilobite-tmp" "$t"
+  fi
+  cp "$ours" "$STATE/$(basename "$1").trilobite"   # what we wrote, for postrm
+}
+
+case "$1" in
+  configure)
+    mkdir -p "$STATE"
+    divert /usr/lib/os-release
+    cp "$SRC/os-release" /usr/lib/os-release.trilobite-tmp
+    chmod 644 /usr/lib/os-release.trilobite-tmp
+    mv -f /usr/lib/os-release.trilobite-tmp /usr/lib/os-release
+    # /etc/os-release is base-files' symlink to ../usr/lib/os-release; restore it if missing.
+    [ -e /etc/os-release ] || [ -L /etc/os-release ] || ln -s ../usr/lib/os-release /etc/os-release
+    replace_conffile /etc/issue     "$SRC/issue"
+    replace_conffile /etc/issue.net "$SRC/issue.net"
+    ;;
+esac
+exit 0

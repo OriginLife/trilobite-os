@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Trilobite wallpaper
+Comment=Sets the Trilobite wallpaper on every monitor the first time you log in
+Exec=sh /usr/lib/trilobite/set-wallpaper
+OnlyShowIn=XFCE;
+NoDisplay=true
+Terminal=false
+X-XFCE-Autostart-Override=true

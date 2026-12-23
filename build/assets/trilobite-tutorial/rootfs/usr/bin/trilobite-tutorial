@@ -1,0 +1,759 @@
+#!/usr/bin/python3
+"""Field Guide: Cal the trilobite shows you around the desktop.
+
+  trilobite-tutorial              start the tour
+  trilobite-tutorial --first-run  start it only if this user hasn't seen it (used at login)
+
+The tour is one full-screen window that shows a picture of the desktop under see-through black, with
+a hole of light over the thing being explained. A picture is used because the desktop runs without a
+compositor, so windows can't be transparent. Cal is a set of still drawings in
+/usr/share/trilobite-tutorial/cal/; a pose is changed by replacing its SVG.
+"""
+import fcntl
+import glob
+import math
+import os
+import subprocess
+import sys
+import time
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkX11", "3.0")
+from gi.repository import Gdk, GdkPixbuf, GdkX11, GLib, Gtk  # noqa: E402
+import cairo  # noqa: E402
+
+ART = os.environ.get("TRILOBITE_TUTORIAL_ART", "/usr/share/trilobite-tutorial/cal")
+CONF = os.path.join(GLib.get_user_config_dir(), "trilobite")
+DONE = os.path.join(CONF, "tutorial-done")
+LIVE = os.path.exists("/run/live")
+
+DARK = 0.64          # how black the see-through dark is
+MARGIN = 16
+CANVAS = 400         # size of Cal's drawings
+FLOOR = 382          # where his feet are in them
+LENS = (314, 284)    # his flashlight hand
+TORCH = {"point-up": -42, "point-side": 0, "point-down": 38}
+
+CSS = b"""
+#speech { background: #FBF2DE; border: 4px solid #3A2515; border-radius: 18px; padding: 14px 18px 12px 18px; }
+#speech label { color: #3A2515; }
+#speech #name { background: #B86A52; color: #FFFAEC; font-weight: bold; border-radius: 9px; padding: 2px 12px; }
+#speech #line { font-size: 12.5pt; }
+#speech button { background: #EAD8B4; color: #3A2515; border: 2px solid #3A2515; border-radius: 11px;
+  padding: 5px 14px; min-height: 22px; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; }
+#speech button label { color: #3A2515; font-weight: bold; }
+#speech button:hover { background: #F6E8CB; }
+#speech button.next { background: #E0AF62; }
+#speech button.next:hover { background: #EDC27C; }
+#speech button:focus { outline: 1px dashed #7E5B38; outline-offset: -5px; }
+#speech button.skip { background: transparent; border-color: transparent; }
+#speech button.skip label { color: #7E5B38; }
+#speech button.skip:hover { background: #EFDFBE; }
+"""
+
+
+# ------------------------------------------------------------------ what the tour says
+
+def app_name(desktop_id, fallback):
+    """The name an app has in the menu, so the tour stays right if it is renamed."""
+    try:
+        kf = GLib.KeyFile()
+        kf.load_from_file(f"/usr/share/applications/{desktop_id}.desktop", GLib.KeyFileFlags.NONE)
+        return kf.get_locale_string("Desktop Entry", "Name", None)
+    except GLib.Error:
+        return fallback
+
+
+def script():
+    """The stops. `shots` are Cal's poses: each stays for that many seconds, the last one stays put.
+    "point" becomes the flashlight drawing that aims at the target."""
+    store = app_name("trilobite-store", "The app store")
+    updater = app_name("trilobite-updater", "Update Trilobite")
+    guide = app_name("trilobite-tutorial", "Field Guide")
+    stops = [
+        dict(shots=[("wave", 3), ("happy", 3), ("wave", 0)], next="Show me around",
+             text="Hi! I'm Cal. Want me to show you around? It only takes a minute."),
+        dict(target="menu-button", shots=[("point", 4), ("happy", 0)],
+             text="This is the menu button. Click it to see all your apps. "
+                  "The Windows key on your keyboard opens it too."),
+        dict(target="menu", scene="menu", shots=[("surprised", 2), ("excited", 3), ("point", 0)],
+             text="Ta-da! Here are your apps. Click one to open it. "
+                  "You can also type an app's name to find it."),
+    ]
+    if os.path.exists("/usr/share/applications/trilobite-store.desktop"):
+        stops.append(dict(target="store", scene="menu", shots=[("point", 3), ("dig", 0)],
+                          text=f"Want more apps? Get them from <b>{esc(store)}</b>. Pick one and click to add it."
+                               + (" You need to install Trilobite OS first." if LIVE else "")))
+    if os.path.exists("/usr/share/applications/trilobite-updater.desktop"):
+        stops.append(dict(target="updater", scene="menu", shots=[("point", 3), ("wink", 4), ("laugh", 0)],
+                          text=f"Click <b>{esc(updater)}</b> to get the newest fixes. "
+                               "I'm 430 million years old, and I still update!"))
+    stops += [
+        dict(target="home", shots=[("point", 3), ("proud", 0)],
+             text="Your files are in here. Pictures, music, downloads, all of it. Double-click to open it."),
+        dict(target="tasks", shots=[("curious", 3), ("point", 0)],
+             text="Your open apps show up here. Can't find one? Click its name."),
+        dict(target="status", shots=[("point", 3), ("music", 0)],
+             text="The left one is for Wi-Fi. The right one is for sound. Click them to change things."),
+        dict(target="exit", shots=[("point", 3), ("sleepy", 0)],
+             text="All done? Click the footprints to turn off your computer."),
+    ]
+    if LIVE:
+        stops.append(dict(target="install", shots=[("point", 3), ("love", 0)],
+                          text="Right now, nothing you do is saved. "
+                               "Want to keep Trilobite OS? Double-click this to install it."))
+    stops.append(dict(shots=[("excited", 3), ("salute", 0)], next="Start exploring",
+                      text=f"That's it! Want to see this again? Open the menu and type <b>{esc(guide)}</b>. Have fun!"))
+    return stops
+
+
+SKIPPED = "Okay! If you need me, open the menu and type <b>{}</b>."
+
+
+def esc(s):
+    return GLib.markup_escape_text(s)
+
+
+# ------------------------------------------------------------------ finding things on the screen
+
+class Box:
+    def __init__(self, x, y, w, h):
+        self.x, self.y, self.w, self.h = x, y, w, h
+
+    cx = property(lambda s: s.x + s.w / 2)
+    cy = property(lambda s: s.y + s.h / 2)
+    right = property(lambda s: s.x + s.w)
+    bottom = property(lambda s: s.y + s.h)
+
+    def grown(self, by):
+        return Box(self.x - by, self.y - by, self.w + 2 * by, self.h + 2 * by)
+
+    def tuple(self):
+        return self.x, self.y, self.w, self.h
+
+
+def panel_plugins():
+    """{plugin name: Box} for the panel plugins that run in their own process. Their command line
+    names the plugin and the X window it sits in."""
+    found = {}
+    display = Gdk.Display.get_default()
+    for f in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            if os.stat(f).st_uid != os.getuid():
+                continue
+            with open(f, "rb") as fh:
+                args = fh.read().decode("utf-8", "replace").split("\0")
+        except OSError:
+            continue
+        if len(args) < 5 or not os.path.basename(args[0]).startswith("wrapper-") or not args[3].isdigit():
+            continue
+        Gdk.error_trap_push()
+        win = GdkX11.X11Window.foreign_new_for_display(display, int(args[3]))
+        if win:
+            _, x, y = win.get_origin()
+            box = Box(x, y, win.get_width(), win.get_height())
+            if win.is_visible() and box.w > 1 and x >= 0:
+                found.setdefault(args[4], box)
+        Gdk.error_trap_pop_ignored()
+    return found
+
+
+class Shot:
+    """A picture of the whole screen."""
+
+    def __init__(self):
+        root = Gdk.get_default_root_window()
+        self.scale = root.get_scale_factor()
+        self.pix = Gdk.pixbuf_get_from_window(root, 0, 0, root.get_width(), root.get_height())
+        if self.pix is None:
+            raise RuntimeError("can't take a picture of the screen")
+        self.w, self.h = self.pix.get_width(), self.pix.get_height()
+        self.stride, self.n = self.pix.get_rowstride(), self.pix.get_n_channels()
+        self.data = self.pix.get_pixels()
+
+    def row(self, y, x0=0, x1=None):
+        s = y * self.stride
+        return self.data[s + x0 * self.n:s + (self.w if x1 is None else x1) * self.n]
+
+    def flat(self):
+        """True while the desktop is still one plain color."""
+        return all(self.row(y) == self.row(0) for y in range(0, self.h // 2, 40))
+
+    def changed(self, other, bottom):
+        """Box around everything above `bottom` that differs from another picture, or None."""
+        if (self.w, self.h) != (other.w, other.h):
+            return None
+        rows = [y for y in range(0, int(bottom * self.scale)) if self.row(y) != other.row(y)]
+        if not rows:
+            return None
+        # the menu stands on the panel: leave out changes higher up, such as a notification closing
+        first = len(rows) - 1
+        while first and rows[first] - rows[first - 1] <= 3 * self.scale:
+            first -= 1
+        rows = rows[first:]
+        left, right = self.w, 0
+        for y in rows[::4]:
+            a, b = self.row(y), other.row(y)
+            lo = next(i for i in range(len(a)) if a[i] != b[i]) if a != b else len(a)
+            hi = next(i for i in range(len(a) - 1, -1, -1) if a[i] != b[i]) if a != b else 0
+            left, right = min(left, lo // self.n), max(right, hi // self.n + 1)
+        k = self.scale
+        return Box(left / k, rows[0] / k, (right - left) / k, (rows[-1] + 1 - rows[0]) / k)
+
+    def painted(self, box):
+        """False for a menu window that is up but not drawn yet: it still holds bits of the wallpaper.
+        A drawn menu is mostly plain color, so most pixels equal their neighbor."""
+        k, same, total = self.scale, 0, 0
+        for y in range(int(box.y * k) + 4, min(self.h, int(box.bottom * k)) - 4, 12):
+            line = self.row(y, int(box.x * k) + 4, int(box.right * k) - 4)
+            px = [line[i:i + 3] for i in range(0, len(line), self.n)]
+            same += sum(a == b for a, b in zip(px, px[1:]))
+            total += len(px)
+        return same > total * .6
+
+    def find_icon(self, name, sizes, area):
+        """Where an icon from the icon theme is drawn inside `area`: its solid pixels appear unchanged."""
+        theme, k = Gtk.IconTheme.get_default(), self.scale
+        for size in sizes:
+            try:
+                icon = theme.load_icon_for_scale(name, size, k, Gtk.IconLookupFlags.FORCE_SIZE)
+            except GLib.Error:
+                continue
+            if icon.get_n_channels() != 4:
+                continue
+            w, h, st, px = icon.get_width(), icon.get_height(), icon.get_rowstride(), icon.get_pixels()
+            strips = []
+            for part in (.5, .35, .65):
+                y = int(h * part)
+                solid = [x for x in range(w) if px[y * st + x * 4 + 3] == 255]
+                if len(solid) < w // 2:
+                    continue
+                x0, x1 = solid[0], solid[0]
+                while x1 + 1 < w and px[y * st + (x1 + 1) * 4 + 3] == 255:
+                    x1 += 1
+                colors = [px[y * st + x * 4:y * st + x * 4 + 3] for x in range(x0, x1 + 1)]
+                if len(colors) >= 8 and len(set(colors)) > 3:
+                    strips.append((x0, y, colors))
+            if not strips or self.n != 3:
+                continue
+            ax, ay = int(area.x * k), int(area.y * k)
+            for sy in range(max(0, ay), min(self.h, int(area.bottom * k))):
+                x0, y0, colors = strips[0]
+                at = self.row(sy, max(0, ax), min(self.w, int(area.right * k))).find(b"".join(colors))
+                if at < 0 or at % 3:
+                    continue
+                left, top = max(0, ax) + at // 3 - x0, sy - y0
+                if all(self.row(top + y, left + x, left + x + len(c)) == b"".join(c)
+                       for x, y, c in strips[1:] if 0 <= top + y < self.h):
+                    return Box(left / k, top / k, w / k, h / k)
+        return None
+
+
+def monitor():
+    d = Gdk.Display.get_default()
+    m = d.get_primary_monitor() or d.get_monitor(0)
+    g = m.get_geometry()
+    return Box(g.x, g.y, g.width, g.height)
+
+
+def pump(seconds):
+    """Let GTK work for a while."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        time.sleep(0.01)
+
+
+def wait_for_desktop(limit=90):
+    """At login: wait until the panel is there and the desktop has stopped changing."""
+    end, last = time.monotonic() + limit, None
+    while time.monotonic() < end:
+        plugins = panel_plugins()
+        if {"whiskermenu", "actions"} <= set(plugins):
+            shot = Shot()
+            if last and not shot.flat() and shot.data == last.data:
+                return
+            last = shot
+        pump(1.2)
+
+
+# ------------------------------------------------------------------ the tour
+
+class Tour:
+    def __init__(self):
+        self.done = self.busy = False
+        self.stops = script()
+        self.i = 0
+        self.art = {}
+        self.scenes = {}
+        self.shot_timer = self.glide_timer = self.resize_timer = 0
+        self.light = None          # the lit box on screen right now
+        self.pose = "wave"
+        self.mirrored = False
+        self.cal = Box(0, 0, 0, 0)
+        self.targets = {}
+        self.mon = monitor()
+        self.look()
+        self.build()
+
+    # --- the desktop and what's on it
+
+    def look(self):
+        shot = Shot()
+        self.base = shot
+        self.scenes["desk"] = self.surface(shot)
+        p, mon, t = panel_plugins(), self.mon, self.targets
+        bars = [b for b in p.values()]
+        self.floor = mon.bottom
+        if bars and min(b.y for b in bars) > mon.cy:
+            self.floor = min(b.y for b in bars)
+        above = Box(mon.x, mon.y, mon.w, self.floor - mon.y)
+        t["menu-button"] = p.get("whiskermenu")
+        sys_l, sys_r = p.get("systray"), p.get("pulseaudio")
+        if sys_l and sys_r and sys_l.y == sys_r.y:
+            x = min(sys_l.x, sys_r.x)
+            t["status"] = Box(x, sys_l.y, max(sys_l.right, sys_r.right) - x, sys_l.h)
+        else:
+            t["status"] = sys_l or sys_r
+        t["exit"] = p.get("actions")
+        start, end = p.get("whiskermenu"), sys_l or sys_r
+        if start and end and end.x - start.right > 200:
+            t["tasks"] = Box(start.right + 8, start.y, min(end.x - start.right - 16, mon.w * .42), start.h)
+        for key, icon in (("home", "user-home"), ("install", "trilobite-logo")):
+            b = shot.find_icon(icon, (48, 32, 64, 36, 40, 56, 72, 80, 96), above)
+            t[key] = b and Box(b.x - 28, b.y - 8, b.w + 56, b.h + (54 if key == "install" else 40))
+
+    def surface(self, shot):
+        return Gdk.cairo_surface_create_from_pixbuf(shot.pix, shot.scale, None)
+
+    def open_menu(self):
+        """Step aside, open the real menu, and take its picture."""
+        self.scenes["menu"] = box = menu = None
+        self.busy = True
+        # a pointer resting on the panel would leave a tooltip in the picture
+        mouse = Gdk.Display.get_default().get_default_seat().get_pointer()
+        screen, x, y = mouse.get_position()
+        if y >= self.floor:
+            mouse.warp(screen, int(self.mon.cx), int(self.floor - 60))
+        self.win.hide()
+        try:
+            pump(.25)
+            before = Shot()
+            subprocess.Popen(["xfce4-popup-whiskermenu"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            end, last = time.monotonic() + 9, None
+            while time.monotonic() < end:
+                pump(.2)
+                shot = Shot()
+                box = shot.changed(before, self.floor)
+                if box and box.w > 200 and box.h > 200 and last and box.tuple() == last.tuple() and shot.painted(box):
+                    menu = shot
+                    break
+                last = box
+        except (OSError, RuntimeError) as err:
+            print(f"trilobite-tutorial: menu: {err}", file=sys.stderr)
+        finally:
+            # the menu closes by itself when this window takes the focus
+            self.win.show()
+            self.cover()
+            self.busy = False
+        if not menu:
+            return
+        self.scenes["menu"] = self.surface(menu)
+        self.targets["menu"] = box
+        for key, icon in (("store", "software-store"), ("updater", "trilobite-logo")):
+            b = menu.find_icon(icon, (32, 24, 48, 16, 64, 22, 40, 36), box)
+            if b:
+                pad = max(30, b.w)
+                x = max(box.x + 4, b.x - pad)
+                self.targets[key] = Box(x, b.y - 8, min(box.right - 4, b.right + pad) - x, b.h + 34)
+
+    # --- the window
+
+    def build(self):
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+        self.win = w = Gtk.Window(title="Field Guide", decorated=False, skip_taskbar_hint=True, skip_pager_hint=True)
+        w.set_icon_name("trilobite-tutorial")
+        w.set_keep_above(True)
+        w.connect("delete-event", lambda *_: self.finish() or True)
+        w.connect("key-press-event", self.key)
+        over = Gtk.Overlay()
+        self.canvas = Gtk.DrawingArea()
+        self.canvas.connect("draw", self.draw)
+        self.canvas.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+        self.canvas.connect("button-press-event", self.click)
+        self.canvas.connect("motion-notify-event", self.motion)
+        over.add(self.canvas)
+
+        self.speech = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, name="speech")
+        top = Gtk.Box(spacing=10)
+        top.pack_start(Gtk.Label(label="Cal", name="name"), False, False, 0)
+        self.count = Gtk.Label(halign=Gtk.Align.END)
+        top.pack_end(self.count, False, False, 0)
+        self.line = Gtk.Label(name="line", wrap=True, xalign=0, yalign=0, use_markup=True)
+        self.row = Gtk.Box(spacing=8)
+        self.skip_b, self.back_b, self.next_b = (Gtk.Button(label=t) for t in ("Skip tour", "Back", "Next"))
+        self.skip_b.get_style_context().add_class("skip")
+        self.next_b.get_style_context().add_class("next")
+        self.skip_b.connect("clicked", lambda *_: self.skip())
+        self.back_b.connect("clicked", lambda *_: self.go(-1))
+        self.next_b.connect("clicked", lambda *_: self.go(1))
+        self.row.pack_start(self.skip_b, False, False, 0)
+        self.row.pack_end(self.next_b, False, False, 0)
+        self.row.pack_end(self.back_b, False, False, 0)
+        for child, grow in ((top, False), (self.line, True), (self.row, False)):
+            self.speech.pack_start(child, grow, grow, 0)
+        over.add_overlay(self.speech)
+        over.connect("get-child-position", self.place_speech)
+        self.over = over
+        self.speech_box = Box(0, 0, 300, 100)
+        w.add(over)
+        over.show_all()
+        root = Gdk.get_default_root_window()
+        w.set_default_size(root.get_width(), root.get_height())
+        w.move(0, 0)
+
+    def cover(self):
+        self.win.set_keep_above(True)
+        self.win.get_window().set_fullscreen_mode(Gdk.FullscreenMode.ALL_MONITORS)
+        self.win.fullscreen()
+        self.win.present_with_time(GdkX11.x11_get_server_time(self.win.get_window()))
+        self.next_b.grab_focus()
+
+    def place_speech(self, _over, _child, rect):
+        b = self.speech_box
+        rect.x, rect.y, rect.width, rect.height = (int(v) for v in b.tuple())
+        return True
+
+    # --- steps
+
+    def start(self):
+        self.win.realize()
+        self.win.show()
+        self.cover()
+        self.show_stop()
+        screen = Gdk.Screen.get_default()
+        screen.connect("size-changed", self.screen_changed)
+        screen.connect("monitors-changed", self.screen_changed)
+        Gtk.main()
+
+    def go(self, by):
+        if self.busy:
+            return
+        if self.done:
+            return self.quit()
+        j = self.i + by
+        if j < 0:
+            return
+        if j >= len(self.stops):
+            return self.finish()
+        self.i = j
+        self.load_scene()
+        self.show_stop()
+
+    def load_scene(self):
+        if self.stops[self.i].get("scene") == "menu" and "menu" not in self.scenes:
+            self.open_menu()
+
+    def screen_changed(self, *_):
+        """The resolution or the monitors changed: take new pictures once things settle."""
+        if self.resize_timer:
+            GLib.source_remove(self.resize_timer)
+        self.resize_timer = GLib.timeout_add(900, self.relook)
+
+    def relook(self):
+        if self.busy:
+            return True
+        self.resize_timer = 0
+        if self.done:
+            self.quit()
+            return False
+        self.busy = True
+        self.win.hide()
+        try:
+            pump(1)
+            self.scenes, self.targets, self.light, self.mon = {}, {}, None, monitor()
+            self.look()
+        finally:
+            self.busy = False
+            self.win.show()
+            self.cover()
+        self.load_scene()
+        self.show_stop()
+        return False
+
+    def show_stop(self):
+        stop = self.stops[self.i]
+        if self.scenes.get(stop.get("scene", "desk")) is None:
+            stop = dict(stop, scene="desk")
+        self.stop = stop
+        target = self.targets.get(stop.get("target"))
+        self.line.set_markup(stop["text"])
+        self.count.set_text(f"{self.i + 1} of {len(self.stops)}")
+        first, last = self.i == 0, self.i == len(self.stops) - 1
+        self.next_b.set_label(stop.get("next", "Next"))
+        self.back_b.set_visible(not first)
+        self.skip_b.set_visible(not last)
+        self.next_b.grab_focus()
+        self.arrange(target)
+        self.shine(target.grown(7) if target else None)
+        self.play(list(stop["shots"]), target)
+
+    def arrange(self, target):
+        """Stand Cal next to what he's showing, with his text box beside him (above him if it's tight)."""
+        m, floor = self.mon, self.floor - 6
+        if target and self.stop.get("scene") == "menu":
+            target = self.targets.get("menu", target)     # don't stand in front of the menu
+        size = max(190, min(330, m.h * .4))
+        want = 430
+        if target is None:
+            x = m.cx - (size + want) / 2
+            room, self.mirrored = m.w - 2 * MARGIN, False
+            floor = min(floor, m.cy + size * .55)
+        else:
+            self.mirrored = target.cx < m.cx
+            room = (m.right - target.right if self.mirrored else target.x - m.x) - 2 * MARGIN
+        stacked = room < size + 300
+        width = min(want, room if stacked else room - size)
+        width = max(270, width)
+        self.line.set_size_request(int(width) - 48, -1)
+        self.speech.set_size_request(int(width), -1)
+        height = self.speech.get_preferred_height_for_width(int(width))[1]
+        top = floor - size * FLOOR / CANVAS
+        if target is not None:
+            x = min(target.right + MARGIN, m.right - MARGIN - size - (0 if stacked else width)) if self.mirrored \
+                else max(target.x - MARGIN - size, m.x + MARGIN + (0 if stacked else width))
+        self.cal = Box(x, top, size, size)
+        if stacked:
+            bx, by = x + size / 2 - width / 2, top - height + size * .08
+            if target is not None:
+                bx = max(bx, target.right + 8) if self.mirrored else min(bx, target.x - 8 - width)
+        else:
+            bx = x + size if self.mirrored or target is None else x - width
+            by = top + size * .5 - height * .5
+        bx = max(m.x + MARGIN, min(bx, m.right - MARGIN - width))
+        by = max(m.y + MARGIN, min(by, floor - 8 - height))
+        self.speech_box = Box(bx, by, width, height)
+        self.speech.queue_resize()
+        self.over.queue_resize()
+
+    def play(self, shots, target):
+        """Show Cal's poses one after the other."""
+        if self.shot_timer:
+            GLib.source_remove(self.shot_timer)
+            self.shot_timer = 0
+        name, seconds = shots.pop(0)
+        self.pose = self.aim(target) if name == "point" else name
+        self.canvas.queue_draw()
+        if shots and seconds:
+            def later():
+                self.shot_timer = 0
+                self.play(shots, target)
+                return False
+            self.shot_timer = GLib.timeout_add(int(seconds * 1000), later)
+
+    def lens(self):
+        c, k = self.cal, self.cal.w / CANVAS
+        x = CANVAS - LENS[0] if self.mirrored else LENS[0]
+        return c.x + x * k, c.y + LENS[1] * k
+
+    def aim(self, target):
+        if target is None:
+            return "happy"
+        x, y = self.lens()
+        angle = math.degrees(math.atan2(target.cy - y, abs(target.cx - x)))
+        return "point-up" if angle < -21 else "point-down" if angle > 19 else "point-side"
+
+    def shine(self, box):
+        """Move the light. It slides over, unless animations are turned off."""
+        if self.glide_timer:
+            GLib.source_remove(self.glide_timer)
+            self.glide_timer = 0
+        old, begin = self.light, time.monotonic()
+        if not (old and box) or not Gtk.Settings.get_default().get_property("gtk-enable-animations"):
+            self.light = box
+            return self.canvas.queue_draw()
+
+        def tick():
+            t = min(1, (time.monotonic() - begin) / .32)
+            e = 1 - (1 - t) ** 3
+            self.light = Box(*(a + (b - a) * e for a, b in zip(old.tuple(), box.tuple())))
+            self.canvas.queue_draw()
+            if t >= 1:
+                self.glide_timer = 0
+            return t < 1
+        self.glide_timer = GLib.timeout_add(16, tick)
+
+    # --- drawing
+
+    def drawing(self, name, size):
+        key = (name, int(size))
+        if key not in self.art:
+            k = self.canvas.get_scale_factor()
+            pix = GdkPixbuf.Pixbuf.new_from_file_at_size(os.path.join(ART, name + ".svg"), int(size * k), int(size * k))
+            self.art[key] = Gdk.cairo_surface_create_from_pixbuf(pix, k, None)
+        return self.art[key]
+
+    def draw(self, _area, c):
+        c.set_source_surface(self.scenes[self.stop.get("scene", "desk")], 0, 0)
+        c.paint()
+        # the see-through dark, with a hole where the light falls
+        c.push_group()
+        c.set_source_rgba(0, 0, 0, DARK)
+        c.paint()
+        if self.light:
+            if self.pose in TORCH:
+                self.beam(c)
+            c.set_operator(cairo.OPERATOR_DEST_OUT)
+            for grow, a in ((9, .22), (6, .3), (3, .45), (0, 1)):     # soft edge
+                self.round(c, self.light.grown(grow), 16 + grow)
+                c.set_source_rgba(0, 0, 0, a)
+                c.fill()
+        c.pop_group_to_source()
+        c.paint()
+        if self.light:
+            self.round(c, self.light.grown(1), 17)
+            c.set_source_rgba(1, .91, .66, .9)
+            c.set_line_width(2)
+            c.stroke()
+        c.save()
+        c.translate(self.cal.x, self.cal.y)
+        if self.mirrored and self.pose in TORCH:     # the others may hold letters, which can't be flipped
+            c.translate(self.cal.w, 0)
+            c.scale(-1, 1)
+        c.set_source_surface(self.drawing(self.pose, self.cal.w), 0, 0)
+        c.paint()
+        c.restore()
+        return False
+
+    def beam(self, c):
+        x, y = self.lens()
+        a, k = math.radians(TORCH[self.pose]), self.cal.w / CANVAS
+        s = -1 if self.mirrored else 1
+        x, y = x + s * math.cos(a) * 30 * k, y + math.sin(a) * 30 * k
+        b = self.light
+        to = math.atan2(b.cy - y, b.cx - x)
+        corners = [(b.x + 6, b.y + 6), (b.right - 6, b.y + 6), (b.x + 6, b.bottom - 6), (b.right - 6, b.bottom - 6)]
+
+        def off(p):
+            d = math.atan2(p[1] - y, p[0] - x) - to
+            return (d + math.pi) % math.tau - math.pi
+        lo, hi = min(corners, key=off), max(corners, key=off)
+        nx, ny = -math.sin(to) * 14 * k, math.cos(to) * 14 * k
+        c.move_to(x - nx, y - ny)
+        c.line_to(*lo)
+        c.line_to(*hi)
+        c.line_to(x + nx, y + ny)
+        c.close_path()
+        g = cairo.LinearGradient(x, y, b.cx, b.cy)
+        g.add_color_stop_rgba(0, 1, .92, .66, .42)
+        g.add_color_stop_rgba(1, 1, .92, .66, .12)
+        c.set_source(g)
+        c.fill()
+
+    @staticmethod
+    def round(c, b, r):
+        r = min(r, b.w / 2, b.h / 2)
+        c.new_sub_path()
+        c.arc(b.right - r, b.y + r, r, -math.pi / 2, 0)
+        c.arc(b.right - r, b.bottom - r, r, 0, math.pi / 2)
+        c.arc(b.x + r, b.bottom - r, r, math.pi / 2, math.pi)
+        c.arc(b.x + r, b.y + r, r, math.pi, 1.5 * math.pi)
+        c.close_path()
+
+    # --- input
+
+    def lit(self, e):
+        b = self.light
+        return b and b.x <= e.x <= b.right and b.y <= e.y <= b.bottom
+
+    def click(self, _w, e):
+        if self.done:
+            self.quit()
+        elif self.lit(e):
+            self.go(1)
+        return True
+
+    def motion(self, _w, e):
+        self.win.get_window().set_cursor(Gdk.Cursor.new_from_name(self.win.get_display(), "pointer") if self.lit(e) else None)
+
+    def key(self, _w, e):
+        if self.done:
+            self.quit()
+        elif e.keyval == Gdk.KEY_Escape:
+            self.skip()
+        elif e.keyval == Gdk.KEY_Left:
+            self.go(-1)
+        elif e.keyval == Gdk.KEY_Right:
+            self.go(1)
+        else:
+            return False
+        return True
+
+    # --- the end
+
+    def skip(self):
+        """Cal rolls up, says where to find him, and is gone after a moment (or on any click)."""
+        if self.busy:
+            return
+        if self.done:
+            return self.quit()
+        self.remember()
+        self.done = True
+        self.stop = dict(self.stops[0], scene="desk")
+        self.line.set_markup(SKIPPED.format(esc(app_name("trilobite-tutorial", "Field Guide"))))
+        self.count.set_text("")
+        self.skip_b.hide()
+        self.back_b.hide()
+        self.next_b.set_label("Bye, Cal")
+        self.next_b.grab_focus()
+        self.arrange(None)
+        self.shine(None)
+        self.play([("ball", 0)], None)
+        GLib.timeout_add(3500, self.quit)
+
+    def finish(self):
+        self.remember()
+        self.quit()
+
+    def quit(self):
+        self.win.hide()
+        if Gtk.main_level():
+            Gtk.main_quit()
+        return False
+
+    @staticmethod
+    def remember():
+        try:
+            os.makedirs(CONF, exist_ok=True)
+            open(DONE, "w").close()
+        except OSError as err:
+            print(f"trilobite-tutorial: {err}", file=sys.stderr)
+
+
+def main():
+    first = "--first-run" in sys.argv[1:]
+    if first and os.path.exists(DONE):
+        return 0
+    if not Gtk.init_check(sys.argv)[0] or not isinstance(Gdk.Display.get_default(), GdkX11.X11Display):
+        print("trilobite-tutorial: needs an X desktop", file=sys.stderr)
+        return 1
+    lock = open(os.path.join(GLib.get_user_runtime_dir(), "trilobite-tutorial.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0
+    if first:
+        wait_for_desktop()
+    else:
+        pump(.5)     # let the menu it was started from close
+    Tour().start()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

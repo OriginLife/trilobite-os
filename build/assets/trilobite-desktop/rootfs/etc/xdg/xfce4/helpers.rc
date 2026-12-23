@@ -1,0 +1,6 @@
+#
+# Trilobite OS preferred applications (diverts the xfce4-helpers copy).
+#
+WebBrowser=falkon
+TerminalEmulator=xfce4-terminal
+FileManager=thunar

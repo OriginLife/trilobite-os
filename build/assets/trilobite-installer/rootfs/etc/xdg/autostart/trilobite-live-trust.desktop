@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Trilobite live installer launcher
+Comment=Marks the installer icon as trusted in the live session
+Exec=/usr/lib/trilobite-installer/live-trust
+OnlyShowIn=XFCE;
+NoDisplay=true
+Terminal=false
+X-GNOME-Autostart-enabled=true

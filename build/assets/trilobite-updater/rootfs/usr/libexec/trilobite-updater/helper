@@ -1,0 +1,198 @@
+#!/bin/sh
+# Trilobite OS updater - privileged helper. Runs as root (pkexec or systemd).
+#   helper check        refresh package lists, print what can be updated
+#   helper check-quiet  same, only writes the count to /var/lib/trilobite-updater/available
+#   helper install      install every available update, printing progress
+# Output lines (stdout) are meant for /usr/bin/trilobite-updater:
+#   KEY=value           results of check / install
+#   PKG <name> <version> <trilobite|debian>
+#   STATUS <percent> <text>    progress
+#   WAIT <text>         waiting for another package manager
+#   LOG <line>          last lines of the log after a failure
+# It takes no other arguments on purpose: pkexec lets desktop users run it.
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C DEBIAN_FRONTEND=noninteractive
+umask 022
+
+STATE=/var/lib/trilobite-updater
+LOG=/var/log/trilobite-updater.log
+LOCK_WAIT=120
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "ERROR=must run as root (use pkexec)" ; exit 2
+fi
+mkdir -p "$STATE"
+touch "$LOG" && chmod 644 "$LOG"
+
+log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+
+tail_log() { tail -n "${1:-12}" "$LOG" | sed 's/^/LOG /'; }
+
+# Is one of apt/dpkg's lock files held right now? apt uses fcntl() locks,
+# which show up in /proc/locks with the file's inode number.
+locked() {
+  for f in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock \
+           /var/lib/apt/lists/lock /var/cache/apt/archives/lock; do
+    [ -e "$f" ] || continue
+    ino=$(stat -c %i "$f" 2>/dev/null) || continue
+    if grep -q ":$ino " /proc/locks 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
+
+wait_for_lock() {
+  waited=0
+  while locked; do
+    if [ "$waited" -ge "$LOCK_WAIT" ]; then
+      log "lock still held after ${LOCK_WAIT}s, trying anyway"
+      return 0
+    fi
+    echo "WAIT Another program is installing software. Waiting for it to finish (${waited}s of ${LOCK_WAIT}s)..."
+    sleep 5; waited=$((waited + 5))
+  done
+}
+
+# apt-get update; prints ERROR= and returns 1 on failure. A source that fails
+# while others work only gives a WARN= line, so one unreachable repository
+# doesn't block Debian's (or Trilobite's) updates.
+refresh_lists() {
+  wait_for_lock
+  log "apt-get update"
+  out="$STATE/update.out"
+  apt-get -q -o DPkg::Lock::Timeout="$LOCK_WAIT" update > "$out" 2>&1
+  rc=$?
+  cat "$out" >> "$LOG"
+  if [ "$rc" -ne 0 ]; then
+    if grep -qi 'could not get lock\|unable to acquire' "$out"; then
+      echo "ERROR=Another program is installing software. Try again when it has finished."
+      return 1
+    fi
+    # apt also fails when a single repository has no Release file (for example one
+    # that isn't online yet). Only stop if no source worked at all.
+    if ! grep -q '^\(Hit\|Get\):' "$out"; then
+      echo "ERROR=Could not check for updates. Check your internet connection."
+      return 1
+    fi
+  fi
+  ok=$(grep -c '^\(Hit\|Get\):' "$out")
+  bad=$(grep -c '^\(Err\|E\):\|^W: Failed to fetch' "$out")
+  if [ "$bad" -gt 0 ]; then
+    if [ "$ok" -eq 0 ]; then
+      log "apt-get update: every source failed"
+      echo "ERROR=Could not reach the update servers. Check your internet connection."
+      return 1
+    fi
+    log "apt-get update: $bad source(s) failed"
+    echo "WARN=Some update sources could not be reached; showing what is available."
+  fi
+  touch "$STATE/last-refresh"
+  return 0
+}
+
+# Simulate a full upgrade and print KEY=value + PKG lines.
+summarize() {
+  apt-get -s -q -o Debug::NoLocking=1 full-upgrade 2>>"$LOG" | awk '
+    /^Inst / {
+      pkg = $2; ver = $0
+      sub(/^[^(]*\(/, "", ver); sub(/ .*/, "", ver)
+      src = ($0 ~ /\(.* Trilobite OS:/ || pkg ~ /^trilobite-/) ? "trilobite" : "debian"
+      n[src]++; total++
+      if (pkg ~ /^linux-image-/) kernel = 1
+      list = list "PKG " pkg " " ver " " src "\n"
+    }
+    /^Remv / { removes++ }
+    END {
+      printf "TOTAL=%d\nTRILOBITE=%d\nDEBIAN=%d\nREMOVE=%d\nKERNEL=%d\n", total, n["trilobite"], n["debian"], removes, kernel
+      printf "%s", list
+    }'
+}
+
+write_available() {
+  printf '%s\n' "$1" > "$STATE/available.tmp" && mv -f "$STATE/available.tmp" "$STATE/available"
+  chmod 644 "$STATE/available"
+}
+
+do_check() {
+  refresh_lists || { echo "RESULT=fail"; tail_log 8; return 1; }
+  out=$(summarize)
+  echo "$out"
+  write_available "$(echo "$out" | sed -n 's/^TOTAL=//p')"
+  echo "RESULT=ok"
+}
+
+do_check_quiet() {
+  [ -e /run/live ] && exit 0
+  refresh_lists >/dev/null || return 1
+  write_available "$(summarize | sed -n 's/^TOTAL=//p')"
+  log "check-quiet: $(cat "$STATE/available") update(s) available"
+}
+
+do_install() {
+  log "install requested"
+  echo "STATUS 0 Getting ready..."
+  # refresh the lists unless the last refresh is recent (30 min)
+  if [ -z "$(find "$STATE/last-refresh" -mmin -30 2>/dev/null)" ]; then
+    echo "STATUS 1 Refreshing the list of updates..."
+    if ! refresh_lists; then echo "RESULT=fail"; tail_log; return 1; fi
+  fi
+  kernel=$(summarize | sed -n 's/^KERNEL=//p')
+  wait_for_lock
+  # finish anything a previous run left half-configured
+  if [ -n "$(dpkg --audit 2>/dev/null)" ]; then
+    echo "STATUS 2 Finishing an earlier unfinished update..."
+    dpkg --force-confdef --force-confold --configure -a >> "$LOG" 2>&1 || true
+  fi
+  echo "STATUS 3 Downloading updates..."
+  log "apt-get full-upgrade"
+  # apt writes machine-readable progress to fd 3:
+  #   dlstatus:<pkg>:<percent>:<text>   (download)
+  #   pmstatus:<pkg>:<percent>:<text>   (install)
+  rcfile="$STATE/install.rc"; rm -f "$rcfile"
+  { apt-get -y -q \
+      -o APT::Status-Fd=3 \
+      -o Dpkg::Use-Pty=0 \
+      -o DPkg::Lock::Timeout="$LOCK_WAIT" \
+      -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+      full-upgrade 3>&1 1>>"$LOG" 2>&1; echo $? > "$rcfile"; } | (
+  # If the progress window goes away, keep reading: a closed pipe must never stop dpkg halfway.
+  trap '' PIPE
+  while IFS=: read -r kind _pkg pct text; do
+    pct=${pct%%.*}; case $pct in ''|*[!0-9]*) continue ;; esac
+    case $kind in
+      dlstatus) echo "STATUS $((3 + pct * 27 / 100)) $text" 2>/dev/null ;;
+      pmstatus) echo "STATUS $((30 + pct * 69 / 100)) $text" 2>/dev/null ;;
+      pmerror)  log "dpkg error: $text" ;;
+    esac
+  done )
+  rc=$(cat "$rcfile" 2>/dev/null || echo 1); rm -f "$rcfile"
+  # recount what's left (no network needed) so the notifier goes quiet
+  write_available "$(summarize | sed -n 's/^TOTAL=//p')"
+  reboot=0
+  [ -e /run/reboot-required ] && reboot=1
+  [ "$kernel" = 1 ] && reboot=1
+  if [ "$rc" -eq 0 ]; then
+    log "install finished"
+    echo "STATUS 100 Done"
+    echo "REBOOT=$reboot"
+    echo "RESULT=ok"
+    return 0
+  fi
+  log "install failed (apt-get exit $rc)"
+  if tail -n 20 "$LOG" | grep -qi 'could not get lock\|unable to acquire'; then
+    echo "ERROR=Another program is installing software. Try again when it has finished."
+  else
+    echo "ERROR=Some updates could not be installed."
+  fi
+  echo "REBOOT=$reboot"
+  echo "RESULT=fail"
+  tail_log
+  return 1
+}
+
+case "${1:-}" in
+  check)       do_check ;;
+  check-quiet) do_check_quiet ;;
+  install)     do_install ;;
+  *) echo "usage: helper check|check-quiet|install" >&2; exit 2 ;;
+esac

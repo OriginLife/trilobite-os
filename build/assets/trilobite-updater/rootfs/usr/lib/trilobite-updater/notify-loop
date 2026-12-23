@@ -1,0 +1,40 @@
+#!/bin/sh
+# Trilobite OS update notifier (started by XDG autostart in the desktop session).
+# Every 30 minutes (first look 2 minutes after login) it reads the count the
+# daily trilobite-update-check.timer leaves in /var/lib/trilobite-updater/available
+# and shows one notification per count per day.
+set -u
+AVAIL=/var/lib/trilobite-updater/available
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/trilobite-updater"
+SEEN="$CACHE/notified"
+
+[ -e /run/live ] && exit 0
+command -v notify-send >/dev/null 2>&1 || exit 0
+mkdir -p "$CACHE"
+
+online() { # any default route?
+  awk 'NR > 1 && $2 == "00000000" { found = 1 } END { exit !found }' /proc/net/route 2>/dev/null
+}
+
+notify() { # count
+  if [ "$1" -eq 1 ]; then body="1 update. Click Update Trilobite in the menu."
+  else body="$1 updates. Click Update Trilobite in the menu."; fi
+  # with an action button where the notification daemon supports it
+  act=$(notify-send -a "Trilobite OS" -i trilobite-logo -A update="Update now" --wait \
+        "Updates are ready" "$body" 2>/dev/null) ||
+    notify-send -a "Trilobite OS" -i trilobite-logo "Updates are ready" "$body" 2>/dev/null
+  [ "${act:-}" = update ] && trilobite-updater >/dev/null 2>&1 &
+}
+
+sleep 120
+while :; do
+  if online && [ -r "$AVAIL" ]; then
+    n=$(tr -dc 0-9 < "$AVAIL")
+    key="$(date +%F) ${n:-0}"
+    if [ "${n:-0}" -gt 0 ] && [ "$(cat "$SEEN" 2>/dev/null)" != "$key" ]; then
+      echo "$key" > "$SEEN"
+      notify "$n" &
+    fi
+  fi
+  sleep 1800
+done

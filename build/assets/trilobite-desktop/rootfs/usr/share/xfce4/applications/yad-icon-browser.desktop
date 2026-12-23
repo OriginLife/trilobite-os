@@ -1,0 +1,6 @@
+[Desktop Entry]
+# Trilobite OS: hidden from the menu (this folder comes first in XDG_DATA_DIRS).
+Type=Application
+Name=Icon Browser
+Exec=true
+NoDisplay=true

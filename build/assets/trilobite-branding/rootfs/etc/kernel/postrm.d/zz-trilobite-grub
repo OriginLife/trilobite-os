@@ -1,0 +1,35 @@
+#!/bin/sh
+# Trilobite OS kernel hook (installed in /etc/kernel/postinst.d and postrm.d).
+# 1. Refresh the GRUB menu after a kernel is added or removed - but only when
+#    grub2-common's own zz-update-grub hook is missing, so it never runs twice.
+# 2. After a new kernel, mark the running system as needing a restart so the
+#    updater can offer one.
+set -e
+
+# Never act inside a live session or a chroot/image build.
+[ -e /run/live ] && exit 0
+
+# shellcheck disable=SC2086 # split on purpose, as in grub2-common's hook
+set -- $DEB_MAINT_PARAMS
+mode="${1#\'}"
+mode="${mode%\'}"
+case "$0:$mode" in
+  */postinst.d/*:|*/postinst.d/*:configure|*/postrm.d/*:|*/postrm.d/*:remove) ;;
+  *) exit 0 ;;
+esac
+
+hookdir="${0%/*}"
+if [ ! -e "$hookdir/zz-update-grub" ] && [ -e /boot/grub/grub.cfg ] \
+   && command -v grub-mkconfig >/dev/null 2>&1; then
+  grub-mkconfig -o /boot/grub/grub.cfg || echo "zz-trilobite-grub: grub-mkconfig failed" >&2
+fi
+
+# Only on a running system (systemd up), not while building an image.
+case "$0" in
+  */postinst.d/*)
+    if [ -d /run/systemd/system ]; then
+      touch /run/reboot-required 2>/dev/null || true
+      echo "linux-image" >> /run/reboot-required.pkgs 2>/dev/null || true
+    fi ;;
+esac
+exit 0

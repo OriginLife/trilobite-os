@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Field Guide
+Comment=Shows new users around the desktop the first time they log in
+Exec=trilobite-tutorial --first-run
+TryExec=trilobite-tutorial
+OnlyShowIn=XFCE;
+NoDisplay=true
+Terminal=false
+X-XFCE-Autostart-Override=true

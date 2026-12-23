@@ -1,0 +1,6 @@
+Depends: base-files
+Description: Trilobite OS branding and update source
+ Makes the system identify itself as Trilobite OS (os-release, lsb-release,
+ issue, boot menu name) and keeps it that way across base-files upgrades.
+ Also adds the signed Trilobite OS apt repository and its archive key, and a
+ kernel hook that refreshes the GRUB menu and flags a needed restart.

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Runs at XFCE login (autostart). In the live session only, mark the installer
+# launcher on the desktop as trusted so xfdesktop starts it without a warning.
+[ -d /run/live ] || exit 0
+DESK="$HOME/Desktop"
+if command -v xdg-user-dir >/dev/null 2>&1; then
+	d="$(xdg-user-dir DESKTOP 2>/dev/null)"
+	[ -n "$d" ] && [ -d "$d" ] && DESK="$d"
+fi
+F="$DESK/trilobite-install.desktop"
+[ -f "$F" ] || exit 0
+chmod u+x "$F" 2>/dev/null || true
+if command -v gio >/dev/null 2>&1; then
+	SUM="$(sha256sum "$F" | cut -d' ' -f1)"
+	gio set -t string "$F" metadata::xfce-exe-checksum "$SUM" 2>/dev/null || true
+	gio set -t string "$F" metadata::trusted true 2>/dev/null || true
+	# nudge xfdesktop to re-read the icon
+	touch "$F"
+fi
+exit 0

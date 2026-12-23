@@ -1,0 +1,11 @@
+PRETTY_NAME="Trilobite OS 0.1.2"
+NAME="Trilobite OS"
+VERSION_ID="0.1.2"
+VERSION="0.1.2"
+VERSION_CODENAME=trixie
+ID=trilobite
+ID_LIKE=debian
+HOME_URL="https://github.com/OriginLife/trilobite-os"
+SUPPORT_URL="https://github.com/OriginLife/trilobite-os"
+BUG_REPORT_URL="https://github.com/OriginLife/trilobite-os/issues"
+LOGO=trilobite-logo

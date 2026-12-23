@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Field Guide
+GenericName=Desktop Tour
+Comment=Let Cal show you around Trilobite OS again
+Exec=trilobite-tutorial
+Icon=trilobite-tutorial
+Terminal=false
+Categories=System;
+Keywords=tutorial;tour;help;guide;cal;how;learn;
+StartupNotify=false

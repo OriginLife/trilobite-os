@@ -1,0 +1,5 @@
+Depends: util-linux, kmod, systemd
+Description: Trilobite OS memory tuning for older computers
+ Sets up compressed swap in RAM (zram) at boot, on the live system and on
+ installed ones, so machines with 1 to 4 GB of memory can keep a browser open.
+ Any swap file on disk stays as a lower-priority overflow.

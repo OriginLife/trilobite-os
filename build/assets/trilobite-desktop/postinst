@@ -1,0 +1,17 @@
+#!/bin/sh
+# trilobite-desktop postinst: make xfdesktop's fallback wallpaper the Trilobite one,
+# so any monitor without its own setting still shows the strata wallpaper.
+set -e
+
+FALLBACK=/usr/share/backgrounds/xfce/xfce-x.svg
+
+case "$1" in
+    configure)
+        if [ -L "$FALLBACK" ] || [ ! -e "$FALLBACK" ]; then
+            mkdir -p /usr/share/backgrounds/xfce
+            ln -sfn ../trilobite/default.png "$FALLBACK"
+        fi
+        ;;
+esac
+
+exit 0

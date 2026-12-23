@@ -1,0 +1,26 @@
+#!/bin/sh
+# trilobite-branding postrm: give the system Debian's identity files back.
+set -e
+STATE=/var/lib/trilobite-branding
+PKG=trilobite-branding
+
+case "$1" in
+  remove|purge)
+    t=/usr/lib/os-release
+    if [ "$(dpkg-divert --listpackage "$t" 2>/dev/null || true)" = "$PKG" ]; then
+      # put Debian's copy back in one step, then drop the diversion
+      if [ -e "$t.debian" ]; then mv -f "$t.debian" "$t"; fi
+      dpkg-divert --package "$PKG" --no-rename --divert "$t.debian" --remove "$t" >/dev/null
+    fi
+    for f in issue issue.net; do
+      if [ -e "$STATE/$f.debian" ]; then
+        # only if the admin didn't change it since we wrote it
+        if [ ! -e "/etc/$f" ] || cmp -s "/etc/$f" "$STATE/$f.trilobite"; then
+          mv -f "$STATE/$f.debian" "/etc/$f"
+        fi
+      fi
+    done
+    if [ "$1" = purge ]; then rm -rf "$STATE"; fi
+    ;;
+esac
+exit 0

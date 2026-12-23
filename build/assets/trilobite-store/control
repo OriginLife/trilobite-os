@@ -1,0 +1,5 @@
+Depends: yad, polkitd, pkexec, apt, trilobite-updater, trilobite-icons
+Description: Dig Site, a small, hand-picked app store
+ One window with a few dozen good apps from Debian. Pick one, see how big the
+ download is, and install or remove it with a click. Only apps in the store's
+ own list can be installed through it. Built from shell, yad and polkit.

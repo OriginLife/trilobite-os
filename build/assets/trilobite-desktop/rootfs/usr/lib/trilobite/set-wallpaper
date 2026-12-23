@@ -1,0 +1,59 @@
+#!/bin/sh
+# Trilobite OS: once per user, point the backdrop of every monitor (and every
+# workspace) at the default Trilobite wallpaper. xfdesktop 4.20 keys backdrops by
+# monitor name, so system defaults alone can't cover every machine.
+# Runs from /etc/xdg/autostart/trilobite-wallpaper.desktop; harmless to run again.
+set -e
+
+WALL=/usr/share/backgrounds/trilobite/default.png
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
+MARK="$CONF/trilobite/wallpaper-set"
+
+[ "$1" = "--force" ] || [ ! -e "$MARK" ] || exit 0
+[ -r "$WALL" ] || exit 0
+command -v xfconf-query >/dev/null 2>&1 || exit 0
+
+setp() { # property type value
+    xfconf-query -c xfce4-desktop -p "$1" -n -t "$2" -s "$3" 2>/dev/null || true
+}
+
+monitors() {
+    # Names the X server uses for connected outputs.
+    if command -v xrandr >/dev/null 2>&1 && [ -n "$DISPLAY" ]; then
+        xrandr --listmonitors 2>/dev/null | awk 'NR > 1 { print $NF }'
+        xrandr --query 2>/dev/null | awk '$2 == "connected" { print $1 }'
+    fi
+    # Fallback: kernel DRM connectors (card0-HDMI-A-1 -> HDMI-A-1 and HDMI-1).
+    for s in /sys/class/drm/card*-*/status; do
+        [ -r "$s" ] || continue
+        [ "$(cat "$s" 2>/dev/null)" = connected ] || continue
+        n=${s%/status}; n=${n##*/}; n=${n#card*-}
+        echo "$n"
+        echo "$n" | sed 's/-A-/-/'
+    done
+}
+
+# Workspace count (xfwm4 default for Trilobite is 2); cover at least 4 to be safe.
+ws=$(xfconf-query -c xfwm4 -p /general/workspace_count 2>/dev/null || echo 2)
+case "$ws" in ''|*[!0-9]*) ws=2 ;; esac
+[ "$ws" -ge 4 ] || ws=4
+
+# 1) every last-image key that already exists (system defaults or migrated ones)
+for p in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep '/last-image$' || true); do
+    setp "$p" string "$WALL"
+done
+
+# 2) every connected monitor, every workspace
+for m in $(monitors | sort -u); do
+    i=0
+    while [ "$i" -lt "$ws" ]; do
+        base="/backdrop/screen0/monitor$m/workspace$i"
+        setp "$base/last-image" string "$WALL"
+        setp "$base/image-style" int 5
+        setp "$base/color-style" int 0
+        i=$((i + 1))
+    done
+done
+
+mkdir -p "${MARK%/*}"
+: > "$MARK"

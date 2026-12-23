@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=Trilobite
+Comment=Fossil-toned theme for Trilobite OS (bone, sandstone, slate, nacre)
+Encoding=UTF-8
+
+[X-GNOME-Metatheme]
+GtkTheme=Trilobite

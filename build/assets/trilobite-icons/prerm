@@ -1,0 +1,5 @@
+#!/bin/sh
+# trilobite-icons prerm: the cache isn't owned by dpkg, so drop it here.
+set -e
+if [ "$1" = "remove" ]; then rm -f /usr/share/icons/Trilobite/icon-theme.cache; fi
+exit 0

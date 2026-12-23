@@ -1,0 +1,29 @@
+# Trilobite OS
+
+A small, fossil-themed Linux desktop built on Debian 13 and Xfce. It runs from a USB stick and installs to a disk.
+
+![Cal's tour of the desktop](docs/tour.png)
+
+- Cal the trilobite shows new users around at the first login. The tour can be skipped.
+- Dig Site installs a hand-picked list of 40 Debian apps with a click.
+- One-click updates, trash, USB drives, clock sync and Wi-Fi firmware for Intel, Realtek, Atheros, Broadcom and MediaTek.
+- Works on BIOS and UEFI computers, 64-bit Intel or AMD.
+
+![Dig Site](docs/dig-site.png)
+
+It has been tested in an emulator only so far. Try it in a virtual machine first. Installing erases the disk you pick.
+
+## Build it
+
+On Ubuntu 24.04 or Debian, as root:
+
+```bash
+apt-get install debootstrap debian-archive-keyring squashfs-tools xorriso mtools \
+  grub-common grub-pc-bin grub-efi-amd64-bin dpkg-dev
+bash build/build-all.sh WORK_DIR
+```
+
+The ISO ends up in `WORK_DIR/out`. It takes about 15 minutes on 4 cores and downloads from Debian's servers.
+
+Each `build/assets/trilobite-*` folder becomes one Debian package. `build/SPEC.md` describes the layout and
+`CHANGES.md` lists what changed. `build/05-publish-apt-repo.sh` signs the packages for the update server.

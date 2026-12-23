@@ -1,0 +1,67 @@
+#!/bin/sh
+# Dig Site - privileged helper. Runs as root (pkexec).
+#   helper install <id>   helper remove <id>
+# <id> must be in the store's own catalog: desktop users may run this without a
+# password, so it never takes package names or options from the caller.
+# Output: STATUS <percent> <text>, ERROR=<text>, LOG <line>, RESULT=ok|fail
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C DEBIAN_FRONTEND=noninteractive
+umask 022
+CATALOG=/usr/share/trilobite-store/catalog
+LOG=/var/log/trilobite-store.log
+# removing an app must never take one of these with it
+PROTECTED='^(trilobite-.*|xfce4-(session|panel|settings|terminal)|xfwm4|xfdesktop4|thunar|lightdm.*|network-manager.*|sudo|apt|linux-image-.*|grub.*|falkon|polkitd|pkexec|yad|systemd.*)$'
+
+fail() { echo "ERROR=$1"; echo "RESULT=fail"; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || fail "must run as root (use pkexec)"
+[ $# -eq 2 ] || { echo "usage: helper install|remove <id>" >&2; exit 2; }
+action=$1; id=$2
+case $action in install|remove) ;; *) echo "usage: helper install|remove <id>" >&2; exit 2 ;; esac
+case $id in ''|*[!a-z0-9]*) fail "That app is not in Dig Site." ;; esac
+pkgs=$(awk -F'|' -v id="$id" '!/^#/ && $1 == id { print $5; exit }' "$CATALOG")
+[ -n "$pkgs" ] || fail "That app is not in Dig Site."
+
+touch "$LOG" && chmod 644 "$LOG"
+echo "$(date '+%F %T') $action $id ($pkgs)" >> "$LOG"
+
+if [ "$action" = remove ]; then
+  # only the app itself; shared parts such as libreoffice-gtk3 or unzip may be in use elsewhere
+  pkgs=${pkgs%% *}
+  hit=$(apt-get -s remove "$pkgs" 2>>"$LOG" | awk '/^Remv /{print $2}' | grep -E "$PROTECTED" | head -n 1)
+  [ -z "$hit" ] || fail "Removing this would also remove $hit, which Trilobite OS needs."
+fi
+
+rcfile=$(mktemp) || fail "No free space."
+trap 'rm -f "$rcfile"' EXIT
+echo "STATUS 1 Getting ready..."
+# shellcheck disable=SC2086 # $pkgs is a list from our own catalog
+{ apt-get -y -q -o APT::Status-Fd=3 -o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=120 \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+    "$action" $pkgs 3>&1 1>>"$LOG" 2>&1; echo $? > "$rcfile"; } | (
+  # a closed window must never stop dpkg halfway
+  trap '' PIPE
+  while IFS=: read -r kind _pkg pct text; do
+    pct=${pct%%.*}; case $pct in ''|*[!0-9]*) continue ;; esac
+    case $kind in
+      dlstatus) echo "STATUS $((1 + pct * 49 / 100)) $text" 2>/dev/null ;;
+      pmstatus) echo "STATUS $((50 + pct * 49 / 100)) $text" 2>/dev/null ;;
+    esac
+  done )
+if [ "$(cat "$rcfile")" = 0 ]; then
+  apt-get clean
+  echo "STATUS 100 Done"; echo "RESULT=ok"; exit 0
+fi
+if tail -n 20 "$LOG" | grep -qi 'could not get lock\|unable to acquire'; then
+  echo "ERROR=Another program is installing software. Try again when it has finished."
+elif tail -n 20 "$LOG" | grep -qi 'enough free space'; then
+  echo "ERROR=There isn't enough free disk space."
+elif tail -n 20 "$LOG" | grep -qi 'failed to fetch\|could not resolve'; then
+  echo "ERROR=The download failed. Check your internet connection."
+else
+  echo "ERROR=It didn't work. Nothing else was changed."
+fi
+tail -n 8 "$LOG" | sed 's/^/LOG /'
+echo "RESULT=fail"
+exit 1

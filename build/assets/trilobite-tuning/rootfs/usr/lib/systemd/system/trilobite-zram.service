@@ -1,0 +1,13 @@
+[Unit]
+Description=Compressed swap in RAM (zram)
+ConditionVirtualization=!container
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/trilobite-tuning/zram start
+ExecStop=/usr/lib/trilobite-tuning/zram stop
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily check for Trilobite OS updates
+ConditionPathExists=!/run/live
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1d
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

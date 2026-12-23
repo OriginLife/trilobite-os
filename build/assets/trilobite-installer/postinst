@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+# The build copies files from a shared folder that may not keep modes; make sure the scripts can run.
+case "$1" in
+	configure)
+		for f in /usr/sbin/trilobite-install \
+		         /usr/lib/live/config/1200-trilobite-desktop-icon \
+		         /usr/lib/trilobite-installer/live-trust
+		do
+			if [ -f "$f" ]; then chmod 0755 "$f"; fi
+		done
+		;;
+esac
+exit 0

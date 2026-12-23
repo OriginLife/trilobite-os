@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Authentication agent
+Comment=Asks for your password when a program needs administrator rights
+Exec=lxpolkit
+TryExec=lxpolkit
+OnlyShowIn=XFCE;
+NoDisplay=true
+Terminal=false

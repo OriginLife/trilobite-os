@@ -1,0 +1,7 @@
+Depends: yad | zenity, polkitd, pkexec, libnotify-bin, apt, util-linux, trilobite-branding
+Description: Trilobite OS one-click updater
+ "Update Trilobite" checks Debian and Trilobite OS repositories and installs
+ every update with one click: no terminal, and no password for members of the
+ sudo group. A daily timer looks for updates in the background and a desktop
+ notification says when some are ready. Built from shell, yad/zenity and
+ polkit only.

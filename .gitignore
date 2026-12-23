@@ -1,0 +1,6 @@
+*.iso
+*.iso.*
+*.deb
+*secret*
+gnupg/
+__pycache__/

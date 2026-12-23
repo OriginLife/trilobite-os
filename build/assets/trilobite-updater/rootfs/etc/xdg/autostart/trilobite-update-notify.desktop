@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Trilobite update notifier
+Comment=Tells you when Trilobite OS updates are ready
+Exec=/usr/lib/trilobite-updater/notify-loop
+Icon=trilobite-logo
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

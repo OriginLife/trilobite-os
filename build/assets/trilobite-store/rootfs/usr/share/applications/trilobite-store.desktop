@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Dig Site
+GenericName=App Store
+Comment=Find and install apps
+Exec=trilobite-store
+Icon=software-store
+Terminal=false
+Categories=System;PackageManager;
+Keywords=store;apps;install;software;download;fossil;dig;
+StartupNotify=true

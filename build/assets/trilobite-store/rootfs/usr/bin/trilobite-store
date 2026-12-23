@@ -1,0 +1,114 @@
+#!/bin/sh
+# Dig Site - pick an app, install or remove it.
+#   trilobite-store          the window
+#   trilobite-store --list   print the apps and whether they're installed
+# The apps are listed in /usr/share/trilobite-store/catalog.
+set -u
+CATALOG=${TRILOBITE_STORE_CATALOG:-/usr/share/trilobite-store/catalog}
+HELPER=/usr/libexec/trilobite-store/helper
+UPDATER=/usr/libexec/trilobite-updater/helper
+TITLE="Dig Site"
+ICON=software-store
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/trilobite-store.XXXXXX") || exit 1
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+val() { sed -n "s/^$1=//p" "$2" | tail -n 1; }
+esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+# id|category|icon|name|packages|description|status for every app Debian offers (or that is installed)
+apps() {
+  dpkg-query -W -f='${db:Status-Status} ${Package}\n' 2>/dev/null | sed -n 's/^installed //p' > "$TMP/installed"
+  # only names with a real install candidate
+  grep -v '^#' "$CATALOG" | cut -d'|' -f5 | tr ' ' '\n' | sort -u > "$TMP/want"
+  xargs -r apt-cache policy < "$TMP/want" 2>/dev/null |
+    awk '/^[^ ]/ { p = $1; sub(/:$/, "", p) } /Candidate:/ && $2 != "(none)" { print p }' > "$TMP/avail"
+  awk -F'|' -v OFS='|' '
+    FILENAME == ARGV[1] { inst[$0] = 1; next }
+    FILENAME == ARGV[2] { avail[$0] = 1; next }
+    /^#/ || NF < 6 { next }
+    { n = split($5, p, " "); ok = 1
+      for (i = 1; i <= n; i++) if (!(p[i] in avail)) ok = 0
+      if (p[1] in inst) print $0, "Installed"
+      else if (ok) print $0, "" }' "$TMP/installed" "$TMP/avail" "$CATALOG"
+}
+
+if [ "${1:-}" = --list ]; then
+  apps | awk -F'|' '{ printf "%-14s %-22s %s\n", $1, $4, ($7 == "" ? "-" : $7) }'
+  exit 0
+fi
+
+msg() { # icon markup-text
+  yad --title="$TITLE" --window-icon=$ICON --image="$1" --center --width=440 \
+      --text="$2" --button="OK:0" >/dev/null 2>&1
+}
+ask() { # markup-text yes-label
+  yad --title="$TITLE" --window-icon=$ICON --image="$icon" --center --width=440 \
+      --text="$1" --button="Cancel:1" --button="$2:0" >/dev/null 2>&1
+}
+bar() { # text [pulsate]
+  yad --progress --title="$TITLE" --window-icon=$ICON --image=$ICON --center --width=440 \
+      --text="$1" --auto-close --no-buttons ${2:+--pulsate} >/dev/null 2>&1
+}
+
+if [ -e /run/live ] && [ -z "${TRILOBITE_STORE_LIVE:-}" ]; then
+  msg $ICON "<b>You're running Trilobite OS from the live USB.</b>\n\nInstall Trilobite OS first. Then Dig Site can add apps that stay."
+  exit 0
+fi
+
+# one window at a time
+exec 9>"${XDG_RUNTIME_DIR:-$TMP}/trilobite-store.lock"
+flock -n 9 || exit 0
+
+# a fresh install has no package lists yet; also refresh when they're over a week old
+if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*_Packages*' -mtime -7 2>/dev/null | head -n 1)" ]; then
+  pkexec "$UPDATER" check > "$TMP/check" 2>/dev/null &
+  job=$!
+  ( while kill -0 "$job" 2>/dev/null; do echo "# Getting the app list..."; sleep 1; done; echo 100 ) |
+    bar "Getting the app list..." pulsate
+  wait "$job"; rc=$?
+  if [ "$rc" = 126 ] || [ "$rc" = 127 ]; then
+    msg dialog-error "<b>Permission was not given.</b>\n\nOnly administrators can get the app list and change apps."
+  elif [ "$(val RESULT "$TMP/check")" != ok ]; then
+    msg dialog-error "<b>Couldn't get the app list.</b>\n\n$(esc "$(val ERROR "$TMP/check")")"
+  fi
+fi
+
+while :; do
+  apps > "$TMP/apps"
+  if [ ! -s "$TMP/apps" ]; then
+    msg dialog-error "<b>Dig Site is empty right now.</b>\n\nConnect to the internet and open it again."
+    exit 1
+  fi
+  sel=$(awk -F'|' '{ gsub(/&/, "\\&amp;"); print $3; print $4; print $6; print $2; print $7; print $1 }' "$TMP/apps" |
+    yad --list --title="$TITLE" --window-icon=$ICON --image=$ICON --center --width=820 --height=560 \
+      --text="<big><b>Dig Site</b></big>\nPick an app, then press <b>Install or remove</b>. Start typing to search." \
+      --column=":IMG" --column="App" --column="What it's for" --column="Kind" --column="Status" --column="id:HD" \
+      --search-column=2 --expand-column=3 --print-column=6 --separator="" \
+      --button="Close:1" --button="Install or remove:0" 2>/dev/null) || exit 0
+  sel=$(printf '%s' "$sel" | head -n 1)
+  [ -n "$sel" ] || continue
+  line=$(awk -F'|' -v id="$sel" '$1 == id' "$TMP/apps")
+  [ -n "$line" ] || continue
+  icon=$(echo "$line" | cut -d'|' -f3); name=$(echo "$line" | cut -d'|' -f4)
+  pkgs=$(echo "$line" | cut -d'|' -f5); about=$(echo "$line" | cut -d'|' -f6)
+  if [ "$(echo "$line" | cut -d'|' -f7)" = Installed ]; then
+    action=remove; doing="Removing $name..."; done_text="$name was removed."
+    ask "<b>Remove $(esc "$name")?</b>\n\nYour own files stay where they are." "Remove" || continue
+  else
+    action=install; doing="Installing $name..."; done_text="$name is installed. You'll find it in the menu."
+    # shellcheck disable=SC2086 # a list from the catalog
+    size=$(apt-get -qq --print-uris -o Debug::NoLocking=1 install $pkgs 2>/dev/null |
+      awk '$3 ~ /^[0-9]+$/ { s += $3 } END { if (s) printf "%d", s / 1000000 + 1 }')
+    ask "<b>Install $(esc "$name")?</b>\n\n$(esc "$about")${size:+\n\nDownload: about $size MB}" "Install" || continue
+  fi
+  { pkexec "$HELPER" "$action" "$sel" 2>&1; echo "EXIT=$?"; } | tee -p "$TMP/run" 2>/dev/null |
+    { sed -un 's/^STATUS \([0-9]*\) \(.*\)$/\1\n# \2/p'; echo 100; } | bar "$doing"
+  case "$(val EXIT "$TMP/run")" in
+    126|127) msg dialog-error "<b>Permission was not given.</b>\n\nOnly administrators can change apps."; continue ;;
+  esac
+  if [ "$(val RESULT "$TMP/run")" = ok ]; then msg "$icon" "<b>$(esc "$done_text")</b>"
+  else
+    msg dialog-error "<b>That didn't work.</b>\n\n$(esc "$(val ERROR "$TMP/run")")\n\n<small>Details: /var/log/trilobite-store.log</small>"
+  fi
+done

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install Trilobite OS
+GenericName=System Installer
+Comment=Install Trilobite OS on this computer's disk
+Icon=trilobite-logo
+Exec=xfce4-terminal --title "Install Trilobite OS" -x sudo /usr/sbin/trilobite-install
+Terminal=false
+Categories=System;
+Keywords=install;installer;disk;
+StartupNotify=false

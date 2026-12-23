@@ -1,0 +1,43 @@
+# Dig Site catalog. One app per line:
+#   id | category | icon name | name | Debian packages (first one decides "installed") | what it's for
+# Apps that Debian doesn't offer right now are left out of the window. No Steam, by design.
+firefox|Internet|firefox|Firefox|firefox-esr|Full web browser, for sites Falkon struggles with
+chromium|Internet|chromium|Chromium|chromium|The open source browser Chrome is built on
+thunderbird|Internet|applications-internet|Thunderbird|thunderbird|Email, calendar and contacts
+transmission|Internet|applications-internet|Transmission|transmission-gtk|Small torrent client
+filezilla|Internet|applications-internet|FileZilla|filezilla|Move files to and from servers
+remmina|Internet|applications-internet|Remmina|remmina remmina-plugin-rdp remmina-plugin-vnc|Control another computer from this one
+writer|Office|applications-office|LibreOffice Writer|libreoffice-writer libreoffice-gtk3|Write papers, opens Word files
+calc|Office|applications-office|LibreOffice Calc|libreoffice-calc libreoffice-gtk3|Spreadsheets, opens Excel files
+impress|Office|applications-office|LibreOffice Impress|libreoffice-impress libreoffice-gtk3|Slides, opens PowerPoint files
+atril|Office|applications-office|Atril|atril|Read PDFs
+xournalpp|Office|applications-office|Xournal++|xournalpp|Handwritten notes, write on PDFs
+calibre|Office|applications-office|calibre|calibre|E-book library and reader
+galculator|Office|accessories-calculator|Galculator|galculator|Scientific calculator
+homebank|Office|applications-office|HomeBank|homebank|Track your money
+gimp|Art|applications-graphics|GIMP|gimp|Edit photos and images
+inkscape|Art|applications-graphics|Inkscape|inkscape|Draw logos and vector art
+krita|Art|applications-graphics|Krita|krita|Digital painting
+darktable|Art|applications-graphics|darktable|darktable|Develop RAW photos
+blender|Art|applications-graphics|Blender|blender|3D models and animation
+simplescan|Art|applications-graphics|Document Scanner|simple-scan|Scan with your printer
+vlc|Video and sound|multimedia-video-player|VLC|vlc|Plays nearly any video
+mpv|Video and sound|multimedia-video-player|mpv|mpv|Light video player for older computers
+audacity|Video and sound|multimedia-audio-player|Audacity|audacity|Record and edit sound
+shotcut|Video and sound|multimedia-video-player|Shotcut|shotcut|Edit videos
+obs|Video and sound|multimedia-video-player|OBS Studio|obs-studio|Record your screen or stream
+handbrake|Video and sound|multimedia-video-player|HandBrake|handbrake|Convert videos
+stellarium|Science|applications-other|Stellarium|stellarium|The night sky from anywhere
+pymol|Science|applications-other|PyMOL|pymol|View proteins and molecules in 3D
+kalzium|Science|applications-other|Kalzium|kalzium|Periodic table with details on every element
+rbase|Science|utilities-terminal|R|r-base|Statistics and plots, in the terminal
+aisleriot|Games|applications-games|Solitaire|aisleriot|Over 80 card games
+chess|Games|applications-games|Chess|gnome-chess gnuchess|Play the computer or a friend
+mines|Games|applications-games|Mines|gnome-mines|Minesweeper
+supertux|Games|applications-games|SuperTux|supertux|Side-scrolling jump and run
+puzzles|Games|applications-games|Puzzles|sgt-puzzles|A pile of small logic puzzles
+gparted|Tools|drive-harddisk|GParted|gparted|Change disk partitions
+xarchiver|Tools|utilities-file-archiver|Archive Manager|xarchiver unzip zip|Open and make zip files
+taskmanager|Tools|utilities-system-monitor|Task Manager|xfce4-taskmanager|See what's using memory and CPU
+screenshooter|Tools|applets-screenshooter|Screenshot|xfce4-screenshooter|Take screenshots
+timeshift|Tools|applications-utilities|Timeshift|timeshift|Snapshots you can roll the system back to

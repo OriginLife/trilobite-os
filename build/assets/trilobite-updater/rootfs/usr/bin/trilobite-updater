@@ -1,0 +1,173 @@
+#!/bin/sh
+# Update Trilobite - one-click updates for Trilobite OS.
+#   trilobite-updater              graphical (yad, or zenity if yad is missing)
+#   trilobite-updater --cli        check and print what can be updated
+#   trilobite-updater --cli --yes  check, then install everything
+# The privileged work is done by /usr/libexec/trilobite-updater/helper via
+# pkexec; members of the sudo group get it without a password prompt.
+set -u
+HELPER=/usr/libexec/trilobite-updater/helper
+TITLE="Update Trilobite"
+ICON=trilobite-logo
+
+CLI=0; YES=0
+for a in "$@"; do
+  case $a in
+    --cli) CLI=1 ;;
+    --yes|-y) YES=1 ;;
+    -h|--help) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    *) echo "unknown option: $a" >&2; exit 2 ;;
+  esac
+done
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/trilobite-updater.XXXXXX") || exit 1
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+# run the helper as root
+priv() {
+  if [ "$(id -u)" -eq 0 ]; then "$HELPER" "$@"; else pkexec "$HELPER" "$@"; fi
+}
+
+val() { sed -n "s/^$1=//p" "$2" | tail -n 1; }
+
+# ------------------------------------------------------------------ CLI mode
+if [ "$CLI" = 1 ]; then
+  echo "Checking for updates..."
+  priv check > "$TMP/check"; rc=$?
+  if [ "$(val RESULT "$TMP/check")" != ok ]; then
+    echo "Error: $(val ERROR "$TMP/check")" >&2
+    sed -n 's/^LOG /  /p' "$TMP/check" >&2
+    exit "${rc:-1}"
+  fi
+  total=$(val TOTAL "$TMP/check")
+  [ -n "$(val WARN "$TMP/check")" ] && echo "Note: $(val WARN "$TMP/check")"
+  if [ "${total:-0}" -eq 0 ]; then echo "Trilobite OS is up to date."; exit 0; fi
+  echo "$total update(s) available (Trilobite: $(val TRILOBITE "$TMP/check"), Debian: $(val DEBIAN "$TMP/check"))"
+  sed -n 's/^PKG \([^ ]*\) \([^ ]*\) \(.*\)/  \1 \2 (\3)/p' "$TMP/check"
+  [ "$(val REMOVE "$TMP/check")" -gt 0 ] 2>/dev/null && echo "  $(val REMOVE "$TMP/check") package(s) will be removed"
+  [ "$YES" = 1 ] || { echo "Run with --yes to install them."; exit 0; }
+  { priv install; echo "EXIT=$?"; } | tee "$TMP/install" | while read -r k p t; do
+    case $k in
+      STATUS) printf '[%3s%%] %s\n' "$p" "$t" ;;
+      WAIT)   echo "$p $t" ;;
+    esac
+  done
+  if [ "$(val RESULT "$TMP/install")" = ok ]; then
+    echo "All up to date."
+    [ "$(val REBOOT "$TMP/install")" = 1 ] && echo "Restart the computer to finish the update."
+    exit 0
+  fi
+  echo "Error: $(val ERROR "$TMP/install")" >&2
+  sed -n 's/^LOG /  /p' "$TMP/install" >&2
+  exit 1
+fi
+
+# ------------------------------------------------------------------ GUI mode
+if command -v yad >/dev/null 2>&1; then UI=yad
+elif command -v zenity >/dev/null 2>&1; then UI=zenity
+else echo "trilobite-updater: needs yad or zenity (or use --cli)" >&2; exit 1
+fi
+
+# one window at a time
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"${XDG_RUNTIME_DIR:-$TMP}/trilobite-updater.lock"
+  flock -n 9 || exit 0
+fi
+
+esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+ui_msg() { # kind(info|error) markup-text
+  if [ $UI = yad ]; then
+    img=$ICON; [ "$1" = error ] && img=dialog-error
+    yad --title="$TITLE" --window-icon=$ICON --image="$img" --center --width=440 \
+        --text="$2" --button="OK:0" >/dev/null 2>&1
+  else
+    zenity --"$1" --title="$TITLE" --width=440 --text="$2" >/dev/null 2>&1
+  fi
+}
+
+ui_ask() { # markup-text yes-label no-label ; returns 0 for yes
+  if [ $UI = yad ]; then
+    yad --title="$TITLE" --window-icon=$ICON --image=$ICON --center --width=440 \
+        --text="$1" --button="$3:1" --button="$2:0" >/dev/null 2>&1
+  else
+    zenity --question --title="$TITLE" --width=440 --text="$1" \
+        --ok-label="$2" --cancel-label="$3" >/dev/null 2>&1
+  fi
+}
+
+ui_progress() { # text [pulsate] ; reads "N" and "# text" lines on stdin
+  if [ $UI = yad ]; then
+    yad --progress --title="$TITLE" --window-icon=$ICON --image=$ICON --center --width=440 \
+        --text="$1" --auto-close --no-buttons ${2:+--pulsate} >/dev/null 2>&1
+  else
+    zenity --progress --title="$TITLE" --width=440 --text="$1" --percentage=0 \
+        --auto-close --no-cancel ${2:+--pulsate} >/dev/null 2>&1
+  fi
+}
+
+fail_text() { # file headline
+  msg=$(val ERROR "$1"); logl=$(sed -n 's/^LOG //p' "$1" | tail -n 8)
+  printf '<b>%s</b>\n\n%s' "$(esc "$2")" "$(esc "${msg:-Something went wrong.}")"
+  [ -n "$logl" ] && printf '\n\n<small><tt>%s</tt></small>' "$(esc "$logl")"
+}
+
+denied() { # pkexec exit code
+  case $1 in 126|127) ui_msg error "<b>Permission was not given.</b>\n\nOnly administrators can install updates."; exit 1 ;; esac
+}
+
+if [ -e /run/live ] && [ -z "${TRILOBITE_UPDATER_LIVE:-}" ]; then
+  ui_msg info "<b>You're running Trilobite OS from the live USB.</b>\n\nUpdates go to an installed system. Install Trilobite OS first, then update it from the menu."
+  exit 0
+fi
+
+# 1. check, with a pulsing progress bar
+priv check > "$TMP/check" 2>"$TMP/check.err" &
+job=$!
+( while kill -0 "$job" 2>/dev/null; do echo "# Checking for updates..."; sleep 1; done; echo 100 ) |
+  ui_progress "Checking for updates..." pulsate &
+uip=$!
+wait "$job"; rc=$?
+sleep 1; kill "$uip" 2>/dev/null; wait "$uip" 2>/dev/null
+denied "$rc"
+if [ "$(val RESULT "$TMP/check")" != ok ]; then
+  ui_msg error "$(fail_text "$TMP/check" "Couldn't check for updates")"; exit 1
+fi
+
+total=$(val TOTAL "$TMP/check"); total=${total:-0}
+if [ "$total" -eq 0 ]; then
+  warn=$(val WARN "$TMP/check")
+  ui_msg info "<b>Trilobite OS is up to date.</b>\n\nNothing to install right now.${warn:+\n\n<small>$(esc "$warn")</small>}"; exit 0
+fi
+
+# 2. summary
+tri=$(val TRILOBITE "$TMP/check"); deb=$(val DEBIAN "$TMP/check"); rem=$(val REMOVE "$TMP/check")
+[ "$total" -eq 1 ] && word=update || word=updates
+names=$(sed -n 's/^PKG \([^ ]*\) .*/\1/p' "$TMP/check" | head -n 12 | tr '\n' ' ')
+more=$((total - 12))
+text="<b>$total $word available</b>  (Trilobite: ${tri:-0}, Debian: ${deb:-0})\n\n<small>$(esc "$names")"
+[ "$more" -gt 0 ] && text="$text and $more more"
+text="$text</small>"
+[ "${rem:-0}" -gt 0 ] && text="$text\n\n$rem old package(s) will be removed."
+warn=$(val WARN "$TMP/check")
+[ -n "$warn" ] && text="$text\n\n<small>$(esc "$warn")</small>"
+ui_ask "$text" "Update now" "Later" || exit 0
+
+# 3. install, with real progress (tee -p: closing the window doesn't interrupt the install)
+{ priv install 2>&1; echo "EXIT=$?"; } | tee -p "$TMP/install" 2>/dev/null |
+  { sed -un 's/^STATUS \([0-9]*\) \(.*\)$/\1\n# \2/p; s/^WAIT \(.*\)$/# \1/p'; echo 100; } |
+  ui_progress "Installing updates..."
+rc=$(val EXIT "$TMP/install"); denied "${rc:-1}"
+if [ "$(val RESULT "$TMP/install")" != ok ]; then
+  ui_msg error "$(fail_text "$TMP/install" "The update didn't finish")"; exit 1
+fi
+
+# 4. done
+if [ "$(val REBOOT "$TMP/install")" = 1 ]; then
+  if ui_ask "<b>All up to date.</b>\n\nRestart the computer to finish the update." "Restart now" "Later"; then
+    systemctl reboot
+  fi
+else
+  ui_msg info "<b>All up to date.</b>"
+fi
+exit 0

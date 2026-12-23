@@ -1,0 +1,7 @@
+# Trilobite OS's own packages (theme, desktop settings, updater, ...).
+# Debian's packages and security updates come from debian.sources.
+Types: deb
+URIs: https://originlife.github.io/trilobite-apt/
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/trilobite-archive-keyring.gpg

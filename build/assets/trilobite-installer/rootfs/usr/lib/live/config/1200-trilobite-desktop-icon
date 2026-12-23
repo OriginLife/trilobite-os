@@ -1,0 +1,56 @@
+#!/bin/sh
+# live-config component (runs at boot of the live session only):
+# put the "Install Trilobite OS" launcher on the live user's desktop.
+
+. /usr/lib/live/config.sh
+
+Cmdline ()
+{
+	for _PARAMETER in ${LIVE_CONFIG_CMDLINE}
+	do
+		case "${_PARAMETER}" in
+			live-config.username=*|username=*)
+				LIVE_USERNAME="${_PARAMETER#*username=}"
+				;;
+		esac
+	done
+}
+
+Init ()
+{
+	if component_was_executed "trilobite-desktop-icon"
+	then
+		exit 0
+	fi
+
+	case "${LIVE_USERNAME}" in
+		""|root)
+			exit 0
+			;;
+	esac
+
+	if [ ! -f /usr/share/applications/trilobite-install.desktop ] || \
+	   [ ! -d "/home/${LIVE_USERNAME}" ]
+	then
+		exit 0
+	fi
+
+	echo -n " trilobite-desktop-icon"
+}
+
+Config ()
+{
+	_GROUP="$(id -gn "${LIVE_USERNAME}" 2>/dev/null || echo "${LIVE_USERNAME}")"
+	install -d -o "${LIVE_USERNAME}" -g "${_GROUP}" -m 0755 "/home/${LIVE_USERNAME}/Desktop"
+	install -o "${LIVE_USERNAME}" -g "${_GROUP}" -m 0755 \
+		/usr/share/applications/trilobite-install.desktop \
+		"/home/${LIVE_USERNAME}/Desktop/trilobite-install.desktop"
+
+	# Creating state file
+	mkdir -p /var/lib/live/config
+	touch /var/lib/live/config/trilobite-desktop-icon
+}
+
+Cmdline
+Init
+Config

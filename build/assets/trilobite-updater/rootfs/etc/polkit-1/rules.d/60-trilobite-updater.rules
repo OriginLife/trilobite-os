@@ -1,0 +1,8 @@
+// One-click updates: administrators (group sudo) sitting at the computer may
+// run the Trilobite updater helper without typing a password.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.trilobite.updater.run" &&
+        subject.local && subject.active && subject.isInGroup("sudo")) {
+        return polkit.Result.YES;
+    }
+});

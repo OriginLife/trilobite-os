@@ -1,0 +1,14 @@
+#!/bin/sh
+# trilobite-theme postinst
+set -e
+if [ "$1" = "configure" ]; then
+  # default wallpaper = the 1920x1080 strata picture (a symlink, so it costs no space)
+  d=/usr/share/backgrounds/trilobite
+  if [ -f "$d/cambrian-strata-1920x1080.png" ] && { [ -L "$d/default.png" ] || [ ! -e "$d/default.png" ]; }; then
+    ln -sfn cambrian-strata-1920x1080.png "$d/default.png"
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q /usr/share/icons/hicolor || true
+  fi
+fi
+exit 0

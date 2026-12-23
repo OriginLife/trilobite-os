@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+UNIT=trilobite-update-check.timer
+case "$1" in
+  configure|abort-upgrade|abort-deconfigure|abort-remove)
+    mkdir -p /var/lib/trilobite-updater
+    if command -v deb-systemd-helper >/dev/null 2>&1; then
+      deb-systemd-helper unmask "$UNIT" >/dev/null || true
+      # was-enabled defaults to true, so new installs get enabled
+      if deb-systemd-helper --quiet was-enabled "$UNIT"; then
+        deb-systemd-helper enable "$UNIT" >/dev/null || true
+      else
+        deb-systemd-helper update-state "$UNIT" >/dev/null || true
+      fi
+    fi
+    if [ -d /run/systemd/system ]; then
+      systemctl --system daemon-reload >/dev/null 2>&1 || true
+      systemctl start "$UNIT" >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
+exit 0
